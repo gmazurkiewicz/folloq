@@ -1,7 +1,12 @@
 // AlphaBot: line follower (default) + hardware test (on demand).
 // Sensors: TLC1543 ADC (bit-banged), L298P motor driver. Controlled/monitored from Python over the Router Bridge.
-// Debug log goes to the App Lab Serial Monitor.
+// Debug log is buffered and drained by Python over the Bridge (get_logs), so it ends up in the
+// Python container log. Set LOG_TO_MONITOR to 1 to also print to the App Lab Serial Monitor.
 #include <Arduino_RouterBridge.h>
+#include <zephyr/kernel.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
 
 // ---------------- Pins (from docs/AlphaBot_Pinout.md) ----------------
 // Measured on the robot: L298P channel A (ENA, IN1/IN2) drives the physical RIGHT wheel,
@@ -30,6 +35,10 @@
 #define WATCHDOG_MS        2000    // motors stop if Python stops polling
 #define MANUAL_TIMEOUT_MS  1000    // manual drive stops if the UI stops refreshing the command
 #define LOG_PERIOD_MS      1000
+#define LOG_TO_MONITOR     0       // 1 = also print log lines to the App Lab Serial Monitor
+#define LOG_BUF_SIZE       2048    // ring buffer for log lines waiting for Python
+#define LOG_LINE_MAX       96      // longer lines are truncated
+#define LOG_REPLY_MAX      100     // max get_logs reply length (long Bridge replies stopped answering)
 #define SAMPLE_MS          20
 
 // Line follower tuning. Line is DARK: sensor reading is LOW on the line.
@@ -93,6 +102,62 @@ static const Step STEPS[] = {
 };
 static const int NUM_STEPS = sizeof(STEPS) / sizeof(STEPS[0]);
 
+// ---------------- Log (ring buffer drained over the Bridge) ----------------
+// Written from loop() and from Bridge handlers (separate thread), read by the Bridge thread.
+static char logBuf[LOG_BUF_SIZE];
+static size_t logHead = 0, logTail = 0, logUsed = 0;   // bytes, lines end with '\n'
+static uint32_t logDropped = 0;
+static struct k_mutex logMutex;
+
+static void logPush(const char* line) {
+  size_t n = strlen(line);
+  k_mutex_lock(&logMutex, K_FOREVER);
+  if (logUsed + n + 1 > LOG_BUF_SIZE) {
+    logDropped++;                        // Python not draining: drop the newest line
+  } else {
+    for (size_t i = 0; i < n; i++) { logBuf[logHead] = line[i]; logHead = (logHead + 1) % LOG_BUF_SIZE; }
+    logBuf[logHead] = '\n'; logHead = (logHead + 1) % LOG_BUF_SIZE;
+    logUsed += n + 1;
+  }
+  k_mutex_unlock(&logMutex);
+}
+
+// printf-style log line. Do not call before setup() has initialized logMutex.
+static void mcuLog(const char* fmt, ...) {
+  char line[LOG_LINE_MAX + 1];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(line, sizeof(line), fmt, ap);
+  va_end(ap);
+  for (char* c = line; *c; c++) if (*c == '\n' || *c == '\r') *c = ' ';
+#if LOG_TO_MONITOR
+  Monitor.println(line);
+#endif
+  logPush(line);
+}
+
+// Bridge: returns whole buffered lines, '\n'-separated, at most LOG_REPLY_MAX chars. Empty = nothing.
+static String getLogs() {
+  String out;
+  out.reserve(LOG_REPLY_MAX + 1);
+  k_mutex_lock(&logMutex, K_FOREVER);
+  while (logUsed > 0) {
+    size_t len = 0, i = logTail;
+    while (logBuf[i] != '\n') { len++; i = (i + 1) % LOG_BUF_SIZE; }
+    if (out.length() + len + 1 > LOG_REPLY_MAX) break;
+    for (size_t k = 0; k < len; k++) { out += logBuf[logTail]; logTail = (logTail + 1) % LOG_BUF_SIZE; }
+    out += '\n';
+    logTail = (logTail + 1) % LOG_BUF_SIZE;
+    logUsed -= len + 1;
+  }
+  if (logUsed == 0 && logDropped > 0 && out.length() + 30 <= LOG_REPLY_MAX) {
+    out += "[LOG] dropped "; out += (int)logDropped; out += " lines\n";
+    logDropped = 0;
+  }
+  k_mutex_unlock(&logMutex);
+  return out;
+}
+
 // ---------------- Motors ----------------
 static void setMotor(int enPin, int inA, int inB, int signedPwm) {
   int pwm = abs(signedPwm);
@@ -146,7 +211,7 @@ static uint16_t readAdc(uint8_t channel) {
 
 static void calReset() {
   for (int i = 0; i < NUM_SENSORS; i++) { calMin[i] = 1023; calMax[i] = 0; }
-  Monitor.println("[CAL] reset");
+  mcuLog("[CAL] reset");
 }
 
 // Reads sensors, updates calibration, computes line strength and position.
@@ -179,9 +244,9 @@ static void followTick() {
   if (!lineFound) {
     // Line lost: spin toward the side where it was last seen, then give up
     unsigned long now = millis();
-    if (lostSinceMs == 0) { lostSinceMs = now; Monitor.println("[FOLLOW] line lost"); }
+    if (lostSinceMs == 0) { lostSinceMs = now; mcuLog("[FOLLOW] line lost"); }
     if (lastSide == 0 || lostStopped || now - lostSinceMs > LOST_SEARCH_MS) {
-      if (!lostStopped && lastSide != 0) Monitor.println("[FOLLOW] search timeout, stopped");
+      if (!lostStopped && lastSide != 0) mcuLog("[FOLLOW] search timeout, stopped");
       lostStopped = true;
       motorsStop();
       return;
@@ -190,7 +255,7 @@ static void followTick() {
     driveLR(lastSide * sp, -lastSide * sp);
     return;
   }
-  if (lostSinceMs != 0) Monitor.println("[FOLLOW] line found");
+  if (lostSinceMs != 0) mcuLog("[FOLLOW] line found");
   lostSinceMs = 0;
   lostStopped = false;
 
@@ -226,15 +291,14 @@ static void startStep(int idx) {
   stepIdx = idx;
   inPause = false;
   stepStartMs = millis();
-  Monitor.print("[TEST] step "); Monitor.print(idx + 1); Monitor.print("/"); Monitor.print(NUM_STEPS);
-  Monitor.print(" '"); Monitor.print(STEPS[idx].name); Monitor.println("'");
+  mcuLog("[TEST] step %d/%d '%s'", idx + 1, NUM_STEPS, STEPS[idx].name);
 }
 
 static void finishTest(TestState s) {
   motorsStop();
   testState = s;
   mode = M_IDLE;
-  Monitor.print("[TEST] finished: "); Monitor.println(testName());
+  mcuLog("[TEST] finished: %s", testName());
 }
 
 static void testTick() {
@@ -305,8 +369,7 @@ static void applyBoost(bool boost) {
 static String testStart(bool boost) {
   applyBoost(boost);
   lastPollMs = millis();
-  Monitor.print("[TEST] start, boost="); Monitor.print(boost);
-  Monitor.print(" cap="); Monitor.println(pwmCap);
+  mcuLog("[TEST] start, boost=%d cap=%d", boost ? 1 : 0, pwmCap);
   motorsStop();
   mode = M_TEST;
   testState = T_RUNNING;
@@ -322,8 +385,7 @@ static String followStart(int speed, bool boost) {
   lastErr = 0; lostSinceMs = 0; lostStopped = false;
   motorsStop();
   mode = M_FOLLOW;
-  Monitor.print("[FOLLOW] start, speed="); Monitor.print(speedPct);
-  Monitor.print("% cap="); Monitor.println(pwmCap);
+  mcuLog("[FOLLOW] start, speed=%d%% cap=%d", speedPct, pwmCap);
   return "ok";
 }
 
@@ -337,7 +399,7 @@ static String manualDrive(int l, int r, bool boost) {
     if (mode == M_TEST) testState = T_ABORTED;
     motorsStop();
     mode = M_MANUAL;
-    Monitor.print("[MANUAL] start, cap="); Monitor.println(pwmCap);
+    mcuLog("[MANUAL] start, cap=%d", pwmCap);
   }
   manualL = l; manualR = r;
   lastManualMs = millis();
@@ -346,7 +408,7 @@ static String manualDrive(int l, int r, bool boost) {
 
 // Stops everything (both test and follower) and goes idle
 static String stopAll() {
-  Monitor.println("[STOP] idle");
+  mcuLog("[STOP] idle");
   if (mode == M_TEST) finishTest(T_ABORTED);
   mode = M_IDLE;
   motorsStop();
@@ -367,7 +429,10 @@ void setup() {
   pinMode(PIN_ADC_ADDR, OUTPUT); digitalWrite(PIN_ADC_ADDR, LOW);
   pinMode(PIN_ADC_DOUT, INPUT);
 
-  Monitor.begin(115200);
+  k_mutex_init(&logMutex);           // before the first mcuLog()
+#if LOG_TO_MONITOR
+  Monitor.begin(115200);             // before any Monitor.print, printing earlier hung the MCU
+#endif
   calReset();
   Bridge.begin();
   Bridge.provide("get_state", getState);
@@ -376,12 +441,11 @@ void setup() {
   Bridge.provide("manual_drive", manualDrive);
   Bridge.provide("stop_all", stopAll);
   Bridge.provide("cal_reset", calibrationReset);
+  Bridge.provide("get_logs", getLogs);
 
-  Monitor.println("[BOOT] AlphaBot line follower ready (default mode: follow)");
-  Monitor.print("[BOOT] cap normal="); Monitor.print(PWM_CAP_NORMAL);
-  Monitor.print(" boost="); Monitor.print(PWM_CAP_BOOST);
-  Monitor.print(" speed="); Monitor.print(speedPct);
-  Monitor.print("% vref="); Monitor.println(ADC_VREF);
+  mcuLog("[BOOT] AlphaBot line follower ready (default mode: follow)");
+  mcuLog("[BOOT] cap normal=%d boost=%d speed=%d%% vref=%dmV",
+         PWM_CAP_NORMAL, PWM_CAP_BOOST, speedPct, (int)(ADC_VREF * 1000));
 }
 
 void loop() {
@@ -397,13 +461,13 @@ void loop() {
     bool alive = everPolled && ((long)(now - lastPollMs) <= (long)WATCHDOG_MS);
     if (mode != M_IDLE && !alive) {
       // Python side not polling: never drive motors blindly
-      if (!wdgTripped) { Monitor.println("[WDG] no poll from Python, motors held off"); wdgTripped = true; }
+      if (!wdgTripped) { mcuLog("[WDG] no poll from Python, motors held off"); wdgTripped = true; }
       motorsStop();
       if (mode == M_TEST) finishTest(T_ABORTED);
     } else {
-      if (wdgTripped && alive) { Monitor.println("[WDG] Python polling again"); wdgTripped = false; }
+      if (wdgTripped && alive) { mcuLog("[WDG] Python polling again"); wdgTripped = false; }
       if (mode == M_MANUAL && (long)(now - lastManualMs) > (long)MANUAL_TIMEOUT_MS) {
-        Monitor.println("[MANUAL] command timeout, stopped");
+        mcuLog("[MANUAL] command timeout, stopped");
         motorsStop();
         mode = M_IDLE;
       }
@@ -415,14 +479,10 @@ void loop() {
 
   if (now - lastLog >= LOG_PERIOD_MS) {
     lastLog = now;
-    Monitor.print("[SENS] raw=");
-    for (int i = 0; i < NUM_SENSORS; i++) { Monitor.print(sensors[i]); Monitor.print(' '); }
-    Monitor.print("| line="); Monitor.print(lineFound ? "yes" : "no");
-    Monitor.print(" pos="); Monitor.print(linePos, 2);
-    Monitor.print(" | motors L="); Monitor.print(cmdL); Monitor.print(" R="); Monitor.print(cmdR);
-    Monitor.print(" | bat="); Monitor.print(batteryV, 2); Monitor.print("V");
-    if (batteryV < 7.0f) Monitor.print(" LOW(<7.0V)");
-    Monitor.print(" | mode="); Monitor.print(modeName());
-    Monitor.print(" test="); Monitor.println(testName());
+    // Integers only (no %f), kept under LOG_LINE_MAX. Test state is logged on change by Python.
+    mcuLog("[SENS] raw=%u %u %u %u %u line=%d pos=%d L=%d R=%d bat=%dmV%s mode=%s",
+           sensors[0], sensors[1], sensors[2], sensors[3], sensors[4], lineFound ? 1 : 0,
+           (int)(linePos * 1000), cmdL, cmdR, (int)(batteryV * 1000),
+           batteryV < 7.0f ? " LOW" : "", modeName());
   }
 }

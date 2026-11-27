@@ -59,12 +59,14 @@ ssh unoq 'arduino-app-cli app stop /home/arduino/ArduinoApps/folloq; arduino-app
 |---|---|---|
 | App start-up (sketch compile, flash, Python deploy) | output of `arduino-app-cli app start` | works |
 | Python (`logger.info` in `main.py`) | `docker ps -a`, then `docker logs <container-id>` on the board; App Lab also shows it | to verify |
-| MCU (`Monitor.print` in the sketch) | **only the App Lab Serial Monitor** | gap, see section 5 |
+| MCU (`mcuLog()` in the sketch) | forwarded over the Bridge, `[MCU] ...` lines in the Python container log | to verify, see section 5 |
 | System (Docker, `arduino-app-cli` service, SSH) | `journalctl -u <service>`, `journalctl -b` | standard Debian |
 
-## 5. Next step idea: MCU logs without the App Lab Serial Monitor
+## 5. MCU logs without the App Lab Serial Monitor
 
-Today the sketch's debug output (`[BOOT]`, `[SENS]`, `[FOLLOW] line lost`, `[WDG]`, `[TEST]`) is visible only in the App Lab Serial Monitor. An agent working over SSH can't read it, and neither can a script that records a test run. Community reports say `arduino-cli monitor` with the `arduino:zephyr` core answers "no monitor available".
+**Implemented (option 1, polling variant), not yet verified on the board.** The sketch writes log lines with `mcuLog()` into a ring buffer guarded by a `k_mutex` (the Bridge library uses `k_mutex` itself, so it is available to sketches). Python calls `get_logs` after every `get_state` (up to 5 calls per pass) and logs each line as `[MCU] ...`. Polling was chosen over `Bridge.notify` because `Bridge.call` from Python is already proven on this board and the Python side of `notify` is not confirmed. Serial Monitor output is off by default (`LOG_TO_MONITOR`). See README, Logs.
+
+Background: the sketch's debug output (`[BOOT]`, `[SENS]`, `[FOLLOW] line lost`, `[WDG]`, `[TEST]`) is visible only in the App Lab Serial Monitor. An agent working over SSH can't read it, and neither can a script that records a test run. Community reports say `arduino-cli monitor` with the `arduino:zephyr` core answers "no monitor available".
 
 Options, in order of preference:
 

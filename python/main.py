@@ -5,6 +5,7 @@ from arduino.app_utils import App, Bridge
 from arduino.app_bricks.web_ui import WebUI
 
 logger = logging.getLogger("folloq")
+mcu_logger = logging.getLogger("folloq.mcu")
 logging.basicConfig(level=logging.INFO)
 
 web_ui = WebUI()
@@ -56,9 +57,16 @@ def api_state():
     return _latest
 
 
+def as_bool(value) -> bool:
+    # Query parameters may arrive as strings: bool("false") would be True.
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
+
+
 def api_settings(speed: int = 35, boost: bool = False):
     _settings["speed"] = int(speed)
-    _settings["boost"] = bool(boost)
+    _settings["boost"] = as_bool(boost)
     return dict(_settings)
 
 
@@ -98,11 +106,22 @@ web_ui.expose_api("POST", "/cal/reset", api_cal_reset)
 
 _last_mode = None
 _last_test = None
-_last_log = 0.0
+MAX_LOG_CALLS = 5  # get_logs calls per loop pass; each reply holds up to ~100 chars
+
+
+def drain_mcu_logs():
+    # The sketch buffers its log lines; forward them to the container log.
+    for _ in range(MAX_LOG_CALLS):
+        raw = call("get_logs")
+        if not raw:
+            return
+        for line in str(raw).splitlines():
+            if line:
+                mcu_logger.info("[MCU] %s", line)
 
 
 def loop():
-    global _fail_count, _last_mode, _last_test, _last_log
+    global _fail_count, _last_mode, _last_test
     raw = call("get_state")
     if not raw:
         _fail_count += 1
@@ -113,6 +132,7 @@ def loop():
         time.sleep(0.2)
         return
     _fail_count = 0
+    drain_mcu_logs()
     try:
         st = parse_state(str(raw))
     except Exception as e:
@@ -123,12 +143,7 @@ def loop():
     if st["mode"] != _last_mode or st["test"] != _last_test:
         logger.info("mode=%s test=%s", st["mode"], st["test"])
         _last_mode, _last_test = st["mode"], st["test"]
-    now = time.time()
-    if now - _last_log > 2:
-        _last_log = now
-        logger.info("sensors=%s line=%s pos=%.2f motors=%d/%d battery=%.2fV mode=%s",
-                    st["sensors"], st["found"], st["position"], st["motor_l"], st["motor_r"],
-                    st["battery_v"], st["mode"])
+    # Periodic sensor/motor/battery line now comes from the MCU ([MCU] [SENS], every 1 s).
 
     _latest.clear()
     _latest.update(st)

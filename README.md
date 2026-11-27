@@ -14,8 +14,8 @@ https://www.waveshare.com/wiki/AlphaBot
 
 | Part | File | Role |
 |---|---|---|
-| MCU sketch | `sketch/sketch.ino` | TLC1543 read, line algorithm, motors, test, manual drive, watchdog |
-| Python | `python/main.py` | Polls MCU over Bridge, serves REST API |
+| MCU sketch | `sketch/sketch.ino` | TLC1543 read, line algorithm, motors, test, manual drive, watchdog, log buffer |
+| Python | `python/main.py` | Polls MCU over Bridge, forwards MCU log, serves REST API |
 | Web page | `assets/index.html` | Visualization and controls |
 
 ### Line follower
@@ -76,7 +76,16 @@ https://www.waveshare.com/wiki/AlphaBot
 
 ### Bridge (MCU)
 
-`get_state`, `follow_start(speed, boost)`, `test_start(boost)`, `manual_drive(left, right, boost)`, `stop_all`, `cal_reset`.
+`get_state`, `get_logs`, `follow_start(speed, boost)`, `test_start(boost)`, `manual_drive(left, right, boost)`, `stop_all`, `cal_reset`.
+
+### Logs
+
+- The sketch logs with `mcuLog()` (printf style, integers only) into a 2 KB ring buffer.
+- Python drains it with `get_logs` after each `get_state` and writes each line as `[MCU] ...` to the container log (`docker logs`, App Lab console).
+- `get_logs` returns whole lines, at most 100 chars per reply; lines over 96 chars are truncated.
+- If Python stops draining, new lines are dropped and a `[LOG] dropped N lines` line follows once it resumes.
+- `[SENS]` (sensors, position, motors, battery, mode) comes every 1 s.
+- Set `LOG_TO_MONITOR` to 1 in the sketch to also print to the App Lab Serial Monitor.
 
 ## Pins (sketch)
 
@@ -97,6 +106,7 @@ https://www.waveshare.com/wiki/AlphaBot
   - Safe margin: input is below VCC + 0.3 V.
   - Earlier assumed 4.6 V read the battery about 5% low.
 - **Encoders unused.** D3 is not 5 V safe (see `docs/UNO_Q_on_AlphaBot_compatibility.md`).
+- **`/settings?boost=false` arrives as a string.** `bool("false")` is `True`, so Boost could turn on with the box unticked. Parsed with `as_bool()` now.
 - **Serial Monitor needs `Monitor`**, not `Serial`.
   - Call `Monitor.begin()` before any `Monitor.print`.
   - Printing earlier hung the MCU: `get_state` timed out and the page showed "no data".
@@ -123,6 +133,5 @@ All tests pass:
 
 - Tune `KP`, `KD` and speed on a real track.
   - Make them runtime parameters over Bridge/REST and record runs to CSV (see `docs/Agent_workflow.md`, section 6).
-- Get MCU logs without the App Lab Serial Monitor, so they can be read over SSH and saved with each run.
-  - Preferred: forward `Monitor` lines to Python over the Bridge (see `docs/Agent_workflow.md`, section 5).
+- Verify on the board: MCU log over the Bridge (`[MCU]` lines in `docker logs`) and the Boost fix (untested so far).
 - Set up the agent workflow: SSH key access, rsync deploy, `arduino-app-cli` start/stop (see `docs/Agent_workflow.md`).
