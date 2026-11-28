@@ -55,7 +55,7 @@ Use the datasheet values below.
 |---|---|---|---|---|
 | D0 / D1 | PB7 / PB6 | Bluetooth header RX/TX, UART switch to Pi | 5 V in, 3.3 V out | OK. FT pads, and a 3.3 V output is a valid high for 5 V receivers. |
 | D2 | PB3 | CNTL, left wheel encoder | 5 V in | OK |
-| **D3** | **PB0 (TT)** | **CNTR, right wheel encoder** | **about 4.6–5 V in** | **Not OK.** The speed module's SN74LVC1G126 runs from the 5 V rail, so the input exceeds the 3.6 V limit. |
+| **D3** | **PB0 (TT)** | **CNTR, right wheel encoder** | **about 4.6–5 V in** | **Not OK as wired.** The gate on the speed module runs from the module's VCC, which is the 5 V on H2 pin 1, so the input exceeds the 3.6 V limit. Fix: run the right module from 3.3 V (see below). |
 | D4 | PA12 | IR receiver (via 1 kΩ R3), NRF IRQ | 5 V in | OK |
 | D5 / D6 | PA11 / PB1 | ENA / ENB (L298P) | 3.3 V out | OK. The L298P VIH is about 2.3 V. Both are PWM capable. |
 | D7 / D8 | PB2 / PB4 | DL / DR (digital obstacle outputs), NRF CSN/CE | 5 V in | OK |
@@ -69,9 +69,29 @@ Use the datasheet values below.
 | 3V3 pin | PWR_3P3V | NRF24L01 VCC | output | OK for a plain NRF24L01 (about 12–14 mA). Don't use the PA/LNA variant (over 100 mA). |
 | IOREF, RESET, AREF, A7 | not connected on the AlphaBot | none | OK. The datasheet says IOREF is output-only and must not be back-fed. |
 
+### Speed module circuit (Waveshare schematics, read 2026-11-27)
+
+Sources: `AlphaBot_Schematic.pdf` p.2 (H1/H2, Speed JMP) and `Photo-Interrupter-Sensor-Schematic.pdf` (the speed module), both from the Waveshare wiki.
+
+- The gate is **on the small speed module**, not on the AlphaBot mainboard.
+- One VCC net feeds the whole module, from header pin 1:
+  - WYC-H206 slot photo-interrupter: IR LED through R1 100 Ω; phototransistor collector pulled up to VCC by R2 10 kΩ.
+  - Collector goes to input A (pin 2) of U1, drawn as SN74LVC1G126DBV with VCC on pin 5. Output Y (pin 4) goes straight to DOUT, with no series resistor.
+  - Two indicator LEDs through 1 kΩ: power (VCC to GND) and switch (VCC to DOUT, lit when DOUT is low).
+- Pin 1 of U1 is drawn as "NC", but on an SN74LVC1G126 pin 1 is OE. The wiki calls the stage an "inverting Schmitt trigger". The fitted part may be another 1G gate (1G17, 1G14). Read the marking on the chip; it decides whether a slot gives high or low.
+- Mainboard: H1 = 5V / GND / CNTL, H2 = 5V / GND / CNTR (pin 1 is 5 V). Speed JMP (3×2) routes CNTL to D2 or P_CE1 and CNTR to D3 or P_CE0.
+- Waveshare rates the module for 3.3–5 V and wires it to 3.3 V in its Pico and STM32 examples.
+
 ### Fix for D3
 
-Put a divider on the CNTR line, for example 4.7 kΩ in series and 10 kΩ to GND. That gives about 3.1–3.4 V at 4.6–5 V in. Alternatively, rewire CNTR with a jumper wire to a free 5 V-tolerant digital pin (for example D7 or D8, if the digital obstacle sensors are not used). The encoder pulses are slow (20 per revolution), so a divider is fine.
+Options, in order of preference:
+
+1. **Run the right speed module from 3.3 V (no soldering).** Move the module cable's VCC wire from H2 pin 1 (5 V) to a 3.3 V point, for example pin 2 of the NRF24L01 header, which is the UNO Q 3V3 pin. DOUT then swings 0–3.3 V, safe for D3. Current: IR LED (3.3 − 1.2) V / 100 Ω ≈ 21 mA, plus about 2 mA for the indicator LEDs, so about 23 mA per module. The UNO Q 3V3 output rating is not in the files used here; check it before moving both modules. The left module can stay on 5 V (D2 is 5 V tolerant). With less IR LED current the phototransistor still only needs about 0.33 mA to pull the 10 kΩ low, so detection should work; the switch LED should blink when the wheel is turned by hand.
+2. **Power only the gate from 3.3 V.** Electrically fine: LVC inputs accept up to 5.5 V at any VCC, so the 5 V pulled-up input is safe. But it needs a cut trace and a wire on pin 5 of a SOT-23-5 on the module, for the same result as option 1.
+3. **Divider on CNTR**, for example 4.7 kΩ in series and 10 kΩ to GND: about 3.1–3.4 V at 4.6–5 V in. Pulses are slow (20 per revolution), so a divider is fine.
+4. **Rewire CNTR** to a free 5 V-tolerant digital pin (D7 or D8, if the digital obstacle sensors are not used).
+
+Until one of these is done, leave the D3 position of Speed JMP open. After the change, measure CNTR high level (expect at most about 3.3 V) before closing the jumper.
 
 ## 4. Power analysis
 
@@ -184,7 +204,7 @@ The manual says to remove the jumpers of unused modules. TLC1543 DOUT and ADDR a
 ## 8. Checklist before powering up
 
 1. Remove or leave unconnected the jumpers for modules you don't use (section 5).
-2. Wire CNTR through a divider, or move it off D3 (section 3).
+2. Run the right speed module from 3.3 V, or wire CNTR through a divider, or move it off D3 (section 3, Fix for D3).
 3. Use DL/DR (D7/D8) for obstacle detection, not AL/AR on A4/A5.
 4. Add 10 kΩ pull-downs on ENA/ENB.
 5. If running from 12 V: change R4 to 22 kΩ (or remove it), update the divider ratio in software, and cap `MAX_MOTOR_SPEED` (section 4.5). If running from 8–9 V, none of these changes are needed.

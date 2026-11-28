@@ -8,6 +8,7 @@ https://www.waveshare.com/wiki/AlphaBot
 - **Line follower** runs by default at boot.
 - **Motor test** starts on demand from the web GUI.
 - **Manual drive** sets each wheel's speed and direction from the web GUI.
+- **Wheel encoders** count slots on both wheels (D2 left, D3 right) and show edges, rate and rpm.
 - **Web GUI** at `http://<board-ip>:7000`.
 
 ### Architecture
@@ -46,7 +47,16 @@ https://www.waveshare.com/wiki/AlphaBot
 - Left and right sliders, -80..+80% (negative = backward); -100..+100% with Boost.
 - Link checkbox keeps both wheels equal; presets: both fwd/rev, spin left/right, zero.
 - The page re-sends the command every 400 ms. The MCU stops if none arrives for 1 s.
+- Only the first command after Start (`start=1`) may enter manual mode. Keepalives (`start=0`) are refused with `stopped` once the robot has left manual mode, so STOP (from any page) and the timeout are final; the page then ends its manual loop.
+- The page stops manual drive when its tab is hidden (browsers throttle timers in background tabs to 1 s or slower).
 - Lift the robot first.
+
+### Wheel encoders
+
+- One photo-interrupter per wheel, 20 slots per revolution, no direction (counts only go up).
+- The sketch counts rising edges by interrupt, with a 1 ms glitch filter, and computes edges per second over 200 ms.
+- `get_state` reports counts, rates and current pin levels; the web GUI also shows rpm. `[ENC]` log lines appear when counts change.
+- **D3 (right) is not 5 V tolerant.** Run the right speed module from 3.3 V before closing the D3 jumper; see `docs/UNO_Q_on_AlphaBot_compatibility.md`, Fix for D3.
 
 ### Safety
 
@@ -58,30 +68,35 @@ https://www.waveshare.com/wiki/AlphaBot
 
 ### Web GUI
 
-- Live view: five sensor circles, raw values, strength bars, line marker, position pointer.
-- Also shows motor outputs, battery voltage and a log.
-- Controls: speed, Boost, Start follower, Start motor test, manual wheel sliders, Reset calibration, STOP.
+- Responsive grid that uses the whole screen: 3 columns from 1400 px (log at full height on the right), 2 columns from 900 px (log below), 1 column on phones.
+- Sticky header with connection, mode, battery, motor outputs and the STOP button, so STOP is always on screen.
+- Live view: five sensor circles, raw values, strength bars, line marker, position pointer; wheel encoder table.
+- Controls: speed, Boost, Start follower, Start motor test, manual wheel sliders, Reset calibration, Reset encoder counts.
+- Log panel: firmware (`MCU`), Python app (`APP`) and page events (`WEB`) in one view, polled from `/logs` every 1 s. Filters per source, `[SENS]` hidden by default, auto-scroll, clear. Warnings (`[WDG]`, line lost, timeouts, LOW) are orange, errors red.
 
 ### REST API
 
 | Endpoint | Method | Purpose |
 |---|---|---|
 | `/state` | GET | Latest state (JSON) |
+| `/logs?since=0&limit=300` | GET | Log lines (app and MCU) with id > `since`, newest `limit`; the last 1000 are kept in memory |
 | `/settings?speed=40&boost=false` | GET | Set speed and boost |
-| `/manual?left=-50&right=50` | GET | Manual drive, signed % per wheel (refresh at least every 1 s) |
+| `/manual?left=-50&right=50&start=1` | GET | Manual drive, signed % per wheel. `start=1` enters manual mode; keepalives use `start=0` (refresh at least every 1 s) and return `stopped` once manual mode has ended |
 | `/follow/start` | POST | Start follower |
 | `/test/start` | POST | Start motor test |
 | `/stop` | POST | Idle |
 | `/cal/reset` | POST | Reset calibration |
+| `/enc/reset` | POST | Reset encoder counts |
+| `/debug/probe?n=200&direction=reply` | GET | Diagnostics: time one Bridge round trip with an n-char reply (`reply`, MCU to Python) or argument (`request`, Python to MCU) |
 
 ### Bridge (MCU)
 
-`get_state`, `get_logs`, `follow_start(speed, boost)`, `test_start(boost)`, `manual_drive(left, right, boost)`, `stop_all`, `cal_reset`.
+`get_state`, `get_logs`, `enc_reset`, `follow_start(speed, boost)`, `test_start(boost)`, `manual_drive(left, right, boost, start)`, `stop_all`, `cal_reset`.
 
 ### Logs
 
 - The sketch logs with `mcuLog()` (printf style, integers only) into a 2 KB ring buffer.
-- Python drains it with `get_logs` after each `get_state` and writes each line as `[MCU] ...` to the container log (`docker logs`, App Lab console).
+- Python drains it with `get_logs` after each `get_state` and writes each line as `[MCU] ...` to the container log (`docker logs`, App Lab console). The same lines (plus the app's own `folloq` log) are kept in memory for the web log panel (`/logs`).
 - `get_logs` returns whole lines, at most 100 chars per reply; lines over 96 chars are truncated.
 - If Python stops draining, new lines are dropped and a `[LOG] dropped N lines` line follows once it resumes.
 - `[SENS]` (sensors, position, motors, battery, mode) comes every 1 s.
@@ -96,6 +111,7 @@ https://www.waveshare.com/wiki/AlphaBot
 | TLC1543 CS / CLK / ADDR / DOUT | D10 / D13 / D12 / D11 |
 | Line sensors IR1-IR5 | TLC1543 ch 0-4 |
 | Battery | TLC1543 ch 10, 2:1 divider |
+| Encoders left / right (CNTL / CNTR) | D2 / D3 (D3 needs the module on 3.3 V) |
 
 ## Learnings
 
@@ -105,16 +121,20 @@ https://www.waveshare.com/wiki/AlphaBot
   - Pin 12 (battery, TA10) vs GND: 4.22 V, so VIN is about 8.44 V.
   - Safe margin: input is below VCC + 0.3 V.
   - Earlier assumed 4.6 V read the battery about 5% low.
-- **Encoders unused.** D3 is not 5 V safe (see `docs/UNO_Q_on_AlphaBot_compatibility.md`).
+- **Encoder gate is on the speed module and runs from its VCC (5 V from H1/H2 pin 1).** Waveshare rates the module 3.3–5 V, so the right module can run from 3.3 V to make D3 safe. See `docs/UNO_Q_on_AlphaBot_compatibility.md`, Fix for D3.
 - **`/settings?boost=false` arrives as a string.** `bool("false")` is `True`, so Boost could turn on with the box unticked. Parsed with `as_bool()` now.
 - **Serial Monitor needs `Monitor`**, not `Serial`.
   - Call `Monitor.begin()` before any `Monitor.print`.
   - Printing earlier hung the MCU: `get_state` timed out and the page showed "no data".
-- **Keep the `get_state` reply short.** Use numeric codes, not names. The long string version stopped answering.
+- **Bridge message size limits** (measured 2026-11-27 with `/debug/probe`, RouterBridge 0.4.4, RPClite 0.4.0):
+  - **Python to MCU (call arguments): the whole encoded request must fit in 256 bytes** (`BRIDGE_RPC_BUFFER_SIZE` = 1024 / 4). With method `bridge_echo_len`, a 230-char string argument works and 231 fails. Over the limit the router rejects the call at once with `RpcError: ... message size exceeds the limit (6)`; nothing hangs. Keep string arguments well under 200 bytes; numbers are fine.
+  - **MCU to Python (replies): no limit seen up to 4096 chars.** Cost is about 0.1 ms per char (about 10 kB/s): 100 chars take 15 ms, 1 KB 108 ms, 4 KB 390 ms. All replies arrived complete.
+  - So the earlier "long `get_state` reply stopped answering" was not a reply size limit. The likely cause was the other bug from that time (printing to `Monitor` before `Monitor.begin()` hung the MCU); not reproduced. Replies are still kept short because every char adds poll latency (`get_state` is about 90 chars, about 13 ms).
 - **WebUI brick does not serve `/socket.io/socket.io.js`.**
   - The page stayed on "connecting" with dead buttons.
   - Now uses REST polling (`fetch`) instead.
 - **`expose_api` handlers take query parameters**, e.g. `/settings?speed=40`.
+- **Manual drive could restart itself after STOP.** A keepalive already in flight re-entered manual mode 10 ms after STOP, and a forgotten background tab (timers throttled to 1 s or slower) kept restarting manual mode every few seconds, each time followed by `[MANUAL] command timeout`. Fixed with the `start` flag on `manual_drive` and by stopping manual drive when the tab is hidden. Diagnostics: the timeout line shows ms since the last command, Python warns about gaps over 800 ms between keepalives, and `[LOOP] stall` reports `loop()` stalls over 200 ms (none seen in a 60 s test).
 - **Adding a brick reverts the checkout.** App Lab refreshed it from the board and overwrote local `main.py` and `sketch.ino`. Re-check files after `app_bricks_add`.
 - **After restart the MCU can take 30-60 s** to answer. "no data from MCU" in that window is normal. If it persists, check the Serial Monitor.
 - **Sensors on a bright floor read about 960-990** (no line, or sensors lifted).
@@ -128,10 +148,12 @@ All tests pass:
 - Motor test run and the web buttons in a browser.
 - Manual drive from the web GUI.
 - Battery readout.
+- MCU log forwarded over the Bridge (`[MCU]` lines in the container log).
+- `/settings?boost=false` and `boost=true` parsed correctly.
+- Deploy over SSH (`ssh unoq`), start and logs from the PC (see `docs/Agent_workflow.md`).
 
 ## Next steps
 
 - Tune `KP`, `KD` and speed on a real track.
   - Make them runtime parameters over Bridge/REST and record runs to CSV (see `docs/Agent_workflow.md`, section 6).
-- Verify on the board: MCU log over the Bridge (`[MCU]` lines in `docker logs`) and the Boost fix (untested so far).
-- Set up the agent workflow: SSH key access, rsync deploy, `arduino-app-cli` start/stop (see `docs/Agent_workflow.md`).
+- Add a deploy script (`rsync` plus `arduino-app-cli app stop` and `app start`) so one command deploys and tails the log.

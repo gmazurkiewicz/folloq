@@ -22,6 +22,9 @@
 #define PIN_ADC_CLK   13
 #define PIN_ADC_ADDR  12   // MCU -> TLC1543 address input
 #define PIN_ADC_DOUT  11   // TLC1543 data out -> MCU
+#define PIN_ENC_L     2    // CNTL, left wheel encoder (D2 is 5 V tolerant)
+#define PIN_ENC_R     3    // CNTR, right wheel encoder. D3 is NOT 5 V tolerant (3.6 V max):
+                           // run the right speed module from 3.3 V, see docs/UNO_Q_on_AlphaBot_compatibility.md
 
 // ---------------- Config ----------------
 #define NUM_SENSORS        5
@@ -35,10 +38,14 @@
 #define WATCHDOG_MS        2000    // motors stop if Python stops polling
 #define MANUAL_TIMEOUT_MS  1000    // manual drive stops if the UI stops refreshing the command
 #define LOG_PERIOD_MS      1000
+#define LOOP_STALL_MS      200     // log a [LOOP] stall line when loop() did not run this long
+#define ENC_MIN_US         1000    // encoder glitch filter: ignore rising edges closer than this
+#define ENC_RATE_MS        200     // encoder rate window
+#define ENC_SLOTS          20      // slots per wheel revolution (rising edges per revolution)
 #define LOG_TO_MONITOR     0       // 1 = also print log lines to the App Lab Serial Monitor
 #define LOG_BUF_SIZE       2048    // ring buffer for log lines waiting for Python
 #define LOG_LINE_MAX       96      // longer lines are truncated
-#define LOG_REPLY_MAX      100     // max get_logs reply length (long Bridge replies stopped answering)
+#define LOG_REPLY_MAX      100     // max get_logs reply length; each reply char costs ~0.1 ms of Bridge time
 #define SAMPLE_MS          20
 
 // Line follower tuning. Line is DARK: sensor reading is LOW on the line.
@@ -65,6 +72,7 @@ static volatile unsigned long lastPollMs = 0;
 static volatile bool everPolled = false;
 static volatile int  manualL = 0, manualR = 0;   // signed %, -100..100
 static volatile unsigned long lastManualMs = 0;
+static volatile uint32_t manualCmds = 0;          // manual_drive calls received (diagnostics)
 
 // ---------------- Sensors ----------------
 static uint16_t sensors[NUM_SENSORS];
@@ -101,6 +109,28 @@ static const Step STEPS[] = {
   {"Full 100% fwd",  1,  1, false, true},
 };
 static const int NUM_STEPS = sizeof(STEPS) / sizeof(STEPS[0]);
+
+// ---------------- Encoders ----------------
+// One channel per wheel, so no direction: counts only go up. Index 0 = left, 1 = right.
+static volatile uint32_t encCount[2] = {0, 0};
+static volatile uint32_t encLastUs[2] = {0, 0};
+static uint32_t encPrev[2] = {0, 0};
+static uint16_t encRate[2] = {0, 0};    // rising edges per second over the last ENC_RATE_MS
+
+static inline void encEdge(int i) {
+  uint32_t now = micros();
+  if (now - encLastUs[i] >= ENC_MIN_US) { encLastUs[i] = now; encCount[i]++; }
+}
+static void isrEncL() { encEdge(0); }
+static void isrEncR() { encEdge(1); }
+
+static void encUpdateRate() {
+  for (int i = 0; i < 2; i++) {
+    uint32_t c = encCount[i];
+    encRate[i] = (uint16_t)((c - encPrev[i]) * 1000UL / ENC_RATE_MS);
+    encPrev[i] = c;
+  }
+}
 
 // ---------------- Log (ring buffer drained over the Bridge) ----------------
 // Written from loop() and from Bridge handlers (separate thread), read by the Bridge thread.
@@ -338,7 +368,7 @@ static void testTick() {
 
 // ---------------- Bridge handlers ----------------
 // mode(0 idle,1 follow,2 test,3 manual),testState(0 none,1 running,2 done,3 aborted),step,pause, s1..s5, n1..n5 (0-100), pos(milli), found,
-// cmdL, cmdR, batRaw, batMv, cap, speed
+// cmdL, cmdR, batRaw, batMv, cap, speed, encL, encR, rateL, rateR, lvlL, lvlR
 static String getState() {
   lastPollMs = millis();
   everPolled = true;
@@ -357,7 +387,13 @@ static String getState() {
   s += batteryRaw; s += ",";
   s += (int)(batteryV * 1000); s += ",";
   s += pwmCap; s += ",";
-  s += speedPct;
+  s += speedPct; s += ",";
+  s += (unsigned long)encCount[0]; s += ",";
+  s += (unsigned long)encCount[1]; s += ",";
+  s += encRate[0]; s += ",";
+  s += encRate[1]; s += ",";
+  s += digitalRead(PIN_ENC_L); s += ",";
+  s += digitalRead(PIN_ENC_R);
   return s;
 }
 
@@ -390,7 +426,11 @@ static String followStart(int speed, bool boost) {
 }
 
 // Manual wheel control: signed percent per wheel (+ = forward). Must be refreshed within MANUAL_TIMEOUT_MS.
-static String manualDrive(int l, int r, bool boost) {
+// Only a command with start=true may enter manual mode. Keepalives (start=false) are ignored once the
+// robot has left manual mode (STOP from any client, timeout), so a queued keepalive or a forgotten
+// browser tab cannot restart the motors. Returns "ok" or "stopped".
+static String manualDrive(int l, int r, bool boost, bool start) {
+  if (mode != M_MANUAL && !start) return "stopped";
   applyBoost(boost);
   int lim = boost ? 100 : 80;
   if (l > lim) l = lim; if (l < -lim) l = -lim;
@@ -403,6 +443,7 @@ static String manualDrive(int l, int r, bool boost) {
   }
   manualL = l; manualR = r;
   lastManualMs = millis();
+  manualCmds++;
   return "ok";
 }
 
@@ -418,6 +459,26 @@ static String stopAll() {
 
 static String calibrationReset() { calReset(); return "ok"; }
 
+static String encoderReset() {
+  encCount[0] = encCount[1] = 0;
+  encPrev[0] = encPrev[1] = 0;
+  mcuLog("[ENC] reset");
+  return "ok";
+}
+
+// Diagnostics for Bridge message size limits (see README, Learnings).
+// bridge_probe(n): reply with n chars. bridge_echo_len(s): return the length of the received string.
+static String bridgeProbe(int n) {
+  if (n < 0) n = 0;
+  if (n > 4096) n = 4096;
+  String s;
+  s.reserve(n);
+  for (int i = 0; i < n; i++) s += (char)('a' + i % 26);
+  return s;
+}
+
+static int bridgeEchoLen(String s) { return s.length(); }
+
 void setup() {
   pinMode(PIN_ENA, OUTPUT); pinMode(PIN_ENB, OUTPUT);
   pinMode(PIN_IN1, OUTPUT); pinMode(PIN_IN2, OUTPUT);
@@ -428,6 +489,11 @@ void setup() {
   pinMode(PIN_ADC_CLK, OUTPUT);  digitalWrite(PIN_ADC_CLK, LOW);
   pinMode(PIN_ADC_ADDR, OUTPUT); digitalWrite(PIN_ADC_ADDR, LOW);
   pinMode(PIN_ADC_DOUT, INPUT);
+
+  pinMode(PIN_ENC_L, INPUT);           // speed module drives the line push-pull
+  pinMode(PIN_ENC_R, INPUT);
+  attachInterrupt(digitalPinToInterrupt(PIN_ENC_L), isrEncL, RISING);
+  attachInterrupt(digitalPinToInterrupt(PIN_ENC_R), isrEncR, RISING);
 
   k_mutex_init(&logMutex);           // before the first mcuLog()
 #if LOG_TO_MONITOR
@@ -441,7 +507,10 @@ void setup() {
   Bridge.provide("manual_drive", manualDrive);
   Bridge.provide("stop_all", stopAll);
   Bridge.provide("cal_reset", calibrationReset);
+  Bridge.provide("enc_reset", encoderReset);
   Bridge.provide("get_logs", getLogs);
+  Bridge.provide("bridge_probe", bridgeProbe);
+  Bridge.provide("bridge_echo_len", bridgeEchoLen);
 
   mcuLog("[BOOT] AlphaBot line follower ready (default mode: follow)");
   mcuLog("[BOOT] cap normal=%d boost=%d speed=%d%% vref=%dmV",
@@ -449,9 +518,13 @@ void setup() {
 }
 
 void loop() {
-  static unsigned long lastSample = 0, lastLog = 0;
+  static unsigned long lastSample = 0, lastLog = 0, lastEnc = 0, lastLoopMs = 0;
+  static uint32_t loggedEnc[2] = {0, 0};
   static bool wdgTripped = false;
   unsigned long now = millis();
+  // Diagnostics: report when loop() itself did not run for a while (thread starvation)
+  if (lastLoopMs != 0 && now - lastLoopMs > LOOP_STALL_MS) mcuLog("[LOOP] stall %lu ms", now - lastLoopMs);
+  lastLoopMs = now;
 
   if (now - lastSample >= SAMPLE_MS) {
     lastSample = now;
@@ -467,7 +540,8 @@ void loop() {
     } else {
       if (wdgTripped && alive) { mcuLog("[WDG] Python polling again"); wdgTripped = false; }
       if (mode == M_MANUAL && (long)(now - lastManualMs) > (long)MANUAL_TIMEOUT_MS) {
-        mcuLog("[MANUAL] command timeout, stopped");
+        mcuLog("[MANUAL] command timeout, stopped (last cmd %ld ms ago, %lu cmds)",
+               (long)(now - lastManualMs), (unsigned long)manualCmds);
         motorsStop();
         mode = M_IDLE;
       }
@@ -477,8 +551,19 @@ void loop() {
     }
   }
 
+  if (now - lastEnc >= ENC_RATE_MS) {
+    lastEnc = now;
+    encUpdateRate();
+  }
+
   if (now - lastLog >= LOG_PERIOD_MS) {
     lastLog = now;
+    uint32_t eL = encCount[0], eR = encCount[1];
+    if (eL != loggedEnc[0] || eR != loggedEnc[1]) {
+      mcuLog("[ENC] L=%lu R=%lu rate=%u/%u per s lvl=%d/%d", (unsigned long)eL, (unsigned long)eR,
+             encRate[0], encRate[1], digitalRead(PIN_ENC_L), digitalRead(PIN_ENC_R));
+      loggedEnc[0] = eL; loggedEnc[1] = eR;
+    }
     // Integers only (no %f), kept under LOG_LINE_MAX. Test state is logged on change by Python.
     mcuLog("[SENS] raw=%u %u %u %u %u line=%d pos=%d L=%d R=%d bat=%dmV%s mode=%s",
            sensors[0], sensors[1], sensors[2], sensors[3], sensors[4], lineFound ? 1 : 0,

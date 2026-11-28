@@ -1,6 +1,6 @@
 # Working on folloq with an AI agent
 
-How an AI agent (Claude) writes code for this app, runs it on the UNO Q, reads logs and debugs. Status: plan. Nothing in this file has been tested on the board yet unless marked **verified**.
+How an AI agent (Claude) writes code for this app, runs it on the UNO Q, reads logs and debugs. Status: SSH, deploy, start and logs are **verified** (2026-11-27). Other parts are still a plan unless marked **verified**.
 
 ## 1. Board architecture (what the agent has to keep in mind)
 
@@ -34,43 +34,45 @@ Host unoq
     IdentityFile ~/.ssh/id_ed25519_unoq
 ```
 
-Board name / IP: _to fill in_.
+Board: hostname `greguino` (mDNS `greguino.local`, LAN `greguino.home`). Development PC: Ubuntu laptop, checkout in `~/workspace/folloq`, SSH alias `unoq` (key `~/.ssh/id_ed25519_unoq`). **Verified.**
+
+Installed (2026-11-27): Debian 13, OpenSSH 10.0, `arduino-app-cli` 0.14.1, core `arduino:zephyr` 1.1.0, `Arduino_RouterBridge` 0.4.4.
 
 ## 3. Deploy and run loop
 
-Single source of truth is the git checkout on the PC (`C:\workspace\folloq`). The board copy is a deploy target only.
+Single source of truth is the git checkout on the PC (`~/workspace/folloq`). The board copy (`/home/arduino/ArduinoApps/folloq`) is a deploy target only. It also holds its own old `.git` and a `.skills/` folder written by App Lab; the deploy leaves both alone.
 
 Reason: App Lab refreshes the app from the board and overwrote local `main.py` and `sketch.ino` after adding a brick (see README, Learnings).
 
 ```sh
-# 1. copy the app to the board (rsync may need: sudo apt-get install -y rsync on the board)
-rsync -av --delete --exclude .git --exclude .cache ./ unoq:/home/arduino/ArduinoApps/folloq/
+# 1. copy the app to the board; the excludes keep the board's own .git, App Lab's .skills and the build cache
+rsync -av --delete --exclude .git --exclude .cache --exclude .skills --exclude __pycache__ ./ unoq:/home/arduino/ArduinoApps/folloq/
 # 2. (re)start it
-ssh unoq 'arduino-app-cli app stop /home/arduino/ArduinoApps/folloq; arduino-app-cli app start /home/arduino/ArduinoApps/folloq'
+ssh unoq 'arduino-app-cli app stop ~/ArduinoApps/folloq; arduino-app-cli app start ~/ArduinoApps/folloq'   # app ps shows status
 # 3. read logs (section 4)
 # 4. fix, commit, repeat
 ```
 
-`arduino-app-cli app start` compiles and flashes the sketch and starts the Python container. Check `arduino-app-cli --help` on the board for the exact subcommands of the installed version (the tool changes between releases).
+`arduino-app-cli app start` compiles and flashes the sketch and starts the Python container. **Verified:** a start takes about 90 s (compile, OpenOCD flash over SWD, container start). The MCU answered the Bridge about 8 s after the container started. **Don't rely on `app restart`** (0.14.1): twice on 2026-11-27 it stopped the container and then did not start it, once silently and once with `[ERROR] app "folloq" is running`. Explicit `app stop` then `app start` works. Check `arduino-app-cli app ps` afterwards. rsync 3.5.0 is installed on the board (**verified**); run with `-n` first to see what would change or be deleted.
 
 ## 4. Where the logs are
 
 | Log | How to read it | Status |
 |---|---|---|
 | App start-up (sketch compile, flash, Python deploy) | output of `arduino-app-cli app start` | works |
-| Python (`logger.info` in `main.py`) | `docker ps -a`, then `docker logs <container-id>` on the board; App Lab also shows it | to verify |
-| MCU (`mcuLog()` in the sketch) | forwarded over the Bridge, `[MCU] ...` lines in the Python container log | to verify, see section 5 |
+| Python (`logger.info` in `main.py`) | `ssh unoq 'arduino-app-cli app logs ~/ArduinoApps/folloq --tail 100'` or `ssh unoq 'docker logs --timestamps folloq-main-1'` | **verified** |
+| MCU (`mcuLog()` in the sketch) | forwarded over the Bridge, `[MCU] ...` lines (logger `folloq.mcu`) in the Python container log | **verified**, see section 5 |
 | System (Docker, `arduino-app-cli` service, SSH) | `journalctl -u <service>`, `journalctl -b` | standard Debian |
 
 ## 5. MCU logs without the App Lab Serial Monitor
 
-**Implemented (option 1, polling variant), not yet verified on the board.** The sketch writes log lines with `mcuLog()` into a ring buffer guarded by a `k_mutex` (the Bridge library uses `k_mutex` itself, so it is available to sketches). Python calls `get_logs` after every `get_state` (up to 5 calls per pass) and logs each line as `[MCU] ...`. Polling was chosen over `Bridge.notify` because `Bridge.call` from Python is already proven on this board and the Python side of `notify` is not confirmed. Serial Monitor output is off by default (`LOG_TO_MONITOR`). See README, Logs.
+**Implemented (option 1, polling variant), verified on the board 2026-11-27:** boot lines buffered before Python started polling arrived intact, `[SENS]` arrives every 1 s, `/cal/reset` shows up as `[MCU] [CAL] reset` within one poll. The sketch writes log lines with `mcuLog()` into a ring buffer guarded by a `k_mutex` (the Bridge library uses `k_mutex` itself, so it is available to sketches). Python calls `get_logs` after every `get_state` (up to 5 calls per pass) and logs each line as `[MCU] ...`. Polling was chosen over `Bridge.notify` because `Bridge.call` from Python is already proven on this board and the Python side of `notify` is not confirmed. Serial Monitor output is off by default (`LOG_TO_MONITOR`). See README, Logs.
 
 Background: the sketch's debug output (`[BOOT]`, `[SENS]`, `[FOLLOW] line lost`, `[WDG]`, `[TEST]`) is visible only in the App Lab Serial Monitor. An agent working over SSH can't read it, and neither can a script that records a test run. Community reports say `arduino-cli monitor` with the `arduino:zephyr` core answers "no monitor available".
 
 Options, in order of preference:
 
-1. **Forward MCU log lines over the Bridge.** Add a small `mcuLog()` helper in the sketch that both prints to `Monitor` and sends the line to Python (for example `Bridge.notify("mcu_log", line)`, or a queued buffer that Python drains with a `get_logs` call next to `get_state`). Python writes it with `logger.info("[MCU] ...")`, so it ends up in the container log and optionally in a file. Keep lines short (the long `get_state` reply stopped answering). Rate-limit the `[SENS]` line.
+1. **Forward MCU log lines over the Bridge.** Add a small `mcuLog()` helper in the sketch that both prints to `Monitor` and sends the line to Python (for example `Bridge.notify("mcu_log", line)`, or a queued buffer that Python drains with a `get_logs` call next to `get_state`). Python writes it with `logger.info("[MCU] ...")`, so it ends up in the container log and optionally in a file. Keep lines short (each reply char costs about 0.1 ms; size limits measured in README, Learnings). Rate-limit the `[SENS]` line.
 2. **Find how App Lab reads `Monitor`.** App Lab gets the stream from the board somehow (likely through the router / `arduino-app-cli`). If there is a socket or API for it, read it directly over SSH. To investigate on the board: `arduino-app-cli --help`, running services (`systemctl list-units | grep -i arduino`), open sockets (`ss -lx`, `ss -ltn`).
 3. **Hardware UART to a USB-serial adapter** on D0/D1 (3.3 V adapter). Fully independent of Linux, useful when the MPU side is down. On the AlphaBot, D0/D1 are shared with the Bluetooth header and the UART switch to the Pi header, so turn the switch off and leave Bluetooth unfitted. Needs a check of which Zephyr serial object maps to D0/D1 on the UNO Q.
 
@@ -88,11 +90,10 @@ Goal: tune `KP`, `KD`, speed and `FOUND_THRESHOLD` from recorded runs instead of
 
 - **Hardware calls inside Bridge handlers.** `stop_all`, `follow_start`, `test_start` and `manual_drive` call `motorsStop()` (`digitalWrite` / `analogWrite`) from the Bridge RPC thread. It passes the hardware tests so far. One community source warns that hardware APIs inside `Bridge.provide()` handlers can fail because they run in a background thread. If STOP is ever late or ignored, change the handlers to only set a flag and let `loop()` touch the pins.
 - MCU can take 30-60 s to answer after a restart; "no data from MCU" in that window is normal.
-- The ecosystem moves fast (App Lab 0.7 added Custom Bricks). Note the installed versions here when the board is first checked: `arduino-app-cli version`, App Lab version, Debian image.
+- The ecosystem moves fast (App Lab 0.7 added Custom Bricks). Installed versions are listed in section 2; update them after a board update.
 
 ## 8. What the agent needs from the user
 
-- Board name or IP, and confirmation that `ssh unoq` works with a key (or that `adb` is installed).
 - The `alphabot/` folder referenced by the docs (schematic, user manual, `AlphaBot_Config.h`), copied into this repo or a connected folder.
 - For new modules: exact part, datasheet link, and which header / jumper it uses.
 

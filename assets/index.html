@@ -5,78 +5,209 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AlphaBot line follower</title>
 <style>
-  body { font-family: system-ui, sans-serif; margin: 1rem auto; max-width: 680px; background:#111; color:#eee; padding:0 .5rem; }
-  h1 { font-size: 1.3rem; }
-  .card { background:#1e1e1e; border-radius:8px; padding:1rem; margin-bottom:1rem; }
-  .row { display:flex; justify-content:space-between; font-size:.9rem; }
-  button { font-size:1rem; padding:.6rem 1rem; border:0; border-radius:6px; cursor:pointer; margin:0 .5rem .5rem 0; color:#fff; }
-  #follow { background:#2a7; } #test { background:#27a; } #cal { background:#555; }
-  #stop { background:#c22; width:100%; margin-top:.5rem; padding:1rem; font-weight:bold; }
-  #log { font-family:monospace; font-size:.8rem; height:130px; overflow:auto; background:#000; padding:.5rem; white-space:pre-wrap; }
-  .warnbox { background:#5a3a00; padding:.6rem; border-radius:6px; font-size:.9rem; margin-bottom:.6rem; }
-  .bar { height: 14px; background:#333; border-radius:4px; overflow:hidden; position:relative; }
-  .fill { height:100%; background:#3a9; width:0; }
-  #conn { font-size:.8rem; color:#999; }
-  .badge { padding:.15rem .6rem; border-radius:10px; font-size:.85rem; background:#444; }
-  .badge.manual { background:#a72; } .badge.follow { background:#2a7; } .badge.test { background:#27a; } .badge.idle { background:#666; }
-  .wheel { display:flex; align-items:center; gap:.5rem; margin:.4rem 0; }
-  .wheel b { width:3.5rem; } .wheel input[type=range] { flex:1; } .wheel .val { width:7.5rem; text-align:right; font-family:monospace; font-size:.85rem; }
-  #mzero { background:#555; } #mfwd { background:#2a7; } #mrev { background:#a72; } #mspinl, #mspinr { background:#27a; }
-  canvas { width:100%; background:#000; border-radius:6px; display:block; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body { font-family: system-ui, sans-serif; background: #111; color: #eee; display: flex; flex-direction: column; }
+
+  /* ---- header: always visible, holds status and STOP ---- */
+  header { position: sticky; top: 0; z-index: 10; display: flex; align-items: center; gap: 1rem; flex-wrap: wrap;
+           padding: .5rem 1rem; background: #181818; border-bottom: 1px solid #333; }
+  header h1 { font-size: 1.2rem; margin: 0; }
+  #conn { font-size: .8rem; color: #999; }
+  .hstat { font-size: .9rem; color: #ccc; }
+  .hstat b { color: #fff; font-weight: 600; }
+  #batwarn { color: #e84; font-weight: bold; }
+  .spacer { flex: 1; }
+  #stop { background: #c22; padding: .55rem 2.2rem; font-weight: bold; font-size: 1.05rem; margin: 0; }
+
+  /* ---- grid: 1 column on phones, 2 on laptops, 3 on wide screens ---- */
+  main { flex: 1; display: grid; gap: .8rem; padding: .8rem; min-height: 0;
+         grid-template-columns: 1fr; grid-template-areas: "line" "ctrl" "man" "enc" "log"; }
+  @media (min-width: 900px) {
+    main { grid-template-columns: 1fr 1fr; grid-template-areas: "line ctrl" "enc man" "log log"; }
+    #c-log { height: 45vh; }
+  }
+  @media (min-width: 1400px) {
+    main { grid-template-columns: 1.15fr 1fr 1.35fr; grid-template-rows: auto 1fr;
+           grid-template-areas: "line ctrl log" "enc man log"; height: calc(100vh - 3.4rem); }
+    #c-log { height: auto; }
+  }
+  #c-line { grid-area: line; } #c-ctrl { grid-area: ctrl; } #c-man { grid-area: man; }
+  #c-enc { grid-area: enc; } #c-log { grid-area: log; }
+
+  .card { background: #1e1e1e; border-radius: 8px; padding: .8rem 1rem; min-width: 0; }
+  .card > h2 { font-size: 1rem; margin: 0 0 .5rem; font-weight: 600; }
+  .card > h2 small { font-weight: normal; color: #999; }
+  .row { display: flex; justify-content: space-between; gap: .5rem; font-size: .9rem; }
+  button { font-size: .95rem; padding: .55rem .9rem; border: 0; border-radius: 6px; cursor: pointer; margin: 0 .4rem .4rem 0; color: #fff; }
+  #follow { background: #2a7; } #test { background: #27a; } #cal, #encreset { background: #555; }
+  .warnbox { background: #5a3a00; padding: .5rem .6rem; border-radius: 6px; font-size: .85rem; margin: .4rem 0; }
+  .bar { height: 12px; background: #333; border-radius: 4px; overflow: hidden; }
+  .fill { height: 100%; background: #3a9; width: 0; }
+  .badge { padding: .15rem .6rem; border-radius: 10px; font-size: .85rem; background: #444; }
+  .badge.manual { background: #a72; } .badge.follow { background: #2a7; } .badge.test { background: #27a; } .badge.idle { background: #666; }
+  canvas { width: 100%; height: auto; background: #000; border-radius: 6px; display: block; }
+  .ctlrow { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; margin: .3rem 0 .6rem; font-size: .9rem; }
+  .ctlrow input[type=range] { flex: 1; min-width: 120px; }
+
+  .wheel { display: flex; align-items: center; gap: .5rem; margin: .35rem 0; }
+  .wheel b { width: 3.2rem; } .wheel input[type=range] { flex: 1; }
+  .wheel .val { width: 7rem; text-align: right; font-family: monospace; font-size: .85rem; }
+  #mzero { background: #555; } #mfwd { background: #2a7; } #mrev { background: #a72; } #mspinl, #mspinr { background: #27a; }
+  #mgo { background: #a72; }
+
+  table.enc { width: 100%; border-collapse: collapse; font-family: monospace; font-size: .9rem; }
+  table.enc th { text-align: right; color: #999; font-weight: normal; padding: .15rem .4rem; }
+  table.enc td { text-align: right; padding: .15rem .4rem; }
+  table.enc th:first-child, table.enc td:first-child { text-align: left; }
+
+  /* ---- log panel ---- */
+  #c-log { display: flex; flex-direction: column; min-height: 260px; }
+  .logbar { display: flex; flex-wrap: wrap; gap: .3rem .9rem; align-items: center; font-size: .82rem; color: #bbb; margin-bottom: .4rem; }
+  .logbar button { padding: .25rem .6rem; font-size: .8rem; margin: 0; background: #444; }
+  #logcount { color: #777; }
+  #log { flex: 1; min-height: 0; overflow: auto; background: #000; border-radius: 6px; padding: .4rem .5rem;
+         font-family: ui-monospace, monospace; font-size: .78rem; line-height: 1.35; white-space: pre-wrap; word-break: break-word; }
+  /* lines are inline spans ending in a real newline, so copied text keeps line breaks */
+  #log .t { color: #666; } #log .src { display: inline-block; width: 2.7rem; }
+  #log .MCU .src { color: #4c9; } #log .APP .src { color: #6af; } #log .WEB .src { color: #aaa; }
+  #log .warn { color: #fb5; } #log .err { color: #f66; }
 </style>
 </head>
 <body>
-<h1>AlphaBot <span id="conn">(connecting...)</span> <span id="mode" class="badge idle">-</span></h1>
-
-<div class="card">
-  <b>Line detection</b> <small>(dark line, IR1 = left)</small>
-  <canvas id="vis" width="640" height="220"></canvas>
-  <div class="row" style="margin-top:.4rem"><span id="linestate">-</span><span id="posval">-</span></div>
-  <div class="row" style="margin-top:.2rem"><span id="rawvals">-</span><span id="motors">-</span></div>
-</div>
-
-<div class="card">
-  <b>Control</b>
-  <p>Speed: <input type="range" id="speed" min="10" max="80" value="35"> <span id="speedv">35%</span>
-     &nbsp; <label><input type="checkbox" id="boost"> Boost to 100% (default limit 80%)</label></p>
-  <button id="follow">Start line follower</button>
-  <button id="test">Start motor test</button>
-  <button id="cal">Reset calibration</button>
-  <div class="warnbox">Motor test: lift the robot so the wheels are free.</div>
-  <p>Test: <span id="tstate">-</span> | Step: <span id="tstep">-</span> | PWM cap: <span id="cap">-</span></p>
-  <div class="bar"><div class="fill" id="prog"></div></div>
+<header>
+  <h1>AlphaBot</h1>
+  <span id="conn">(connecting...)</span>
+  <span id="mode" class="badge idle">-</span>
+  <span class="hstat">Battery <b id="bat">-</b> <span id="batwarn"></span></span>
+  <span class="hstat">Motors <b id="motors">-</b></span>
+  <span class="spacer"></span>
   <button id="stop">STOP</button>
-</div>
+</header>
 
-<div class="card">
-  <b>Manual wheel control</b>
-  <div class="warnbox">Lift the robot so the wheels are free. Motors stop if this page stops sending commands. Limit is 80% unless Boost is checked.</div>
-  <div class="wheel"><b>Left</b><input type="range" id="ml" min="-80" max="80" value="0" step="5"><span class="val" id="mlv">0%</span></div>
-  <div class="wheel"><b>Right</b><input type="range" id="mr" min="-80" max="80" value="0" step="5"><span class="val" id="mrv">0%</span></div>
-  <label><input type="checkbox" id="mlink"> Link wheels (same speed &amp; direction)</label>
-  <p>
-    <button id="mfwd">Both fwd</button>
-    <button id="mrev">Both rev</button>
-    <button id="mspinl">Spin left</button>
-    <button id="mspinr">Spin right</button>
-    <button id="mzero">Zero</button>
-  </p>
-  <button id="mgo" style="background:#a72">Start manual drive</button>
-  <small>Slider: negative = backward, positive = forward.</small>
-</div>
+<main>
+  <section class="card" id="c-line">
+    <h2>Line detection <small>(dark line, IR1 = left)</small></h2>
+    <canvas id="vis" width="640" height="220"></canvas>
+    <div class="row" style="margin-top:.4rem"><span id="linestate">-</span><span id="posval">-</span></div>
+    <div class="row" style="margin-top:.2rem"><span id="rawvals">-</span></div>
+  </section>
 
-<div class="card">
-  <b>Battery</b>
-  <div class="row"><span id="bat">-</span><span id="batwarn" style="color:#e84"></span></div>
-</div>
+  <section class="card" id="c-ctrl">
+    <h2>Control</h2>
+    <div class="ctlrow">
+      Speed <input type="range" id="speed" min="10" max="80" value="35"> <span id="speedv">35%</span>
+      <label><input type="checkbox" id="boost"> Boost to 100% (default limit 80%)</label>
+    </div>
+    <button id="follow">Start line follower</button>
+    <button id="test">Start motor test</button>
+    <button id="cal">Reset calibration</button>
+    <div class="warnbox">Motor test: lift the robot so the wheels are free.</div>
+    <p style="margin:.4rem 0">Test: <span id="tstate">-</span> | Step: <span id="tstep">-</span> | PWM cap: <span id="cap">-</span></p>
+    <div class="bar"><div class="fill" id="prog"></div></div>
+  </section>
 
-<div class="card"><b>Log</b><div id="log"></div></div>
+  <section class="card" id="c-man">
+    <h2>Manual wheel control</h2>
+    <div class="warnbox">Lift the robot so the wheels are free. Motors stop if this page stops sending commands. Limit is 80% unless Boost is checked.</div>
+    <div class="wheel"><b>Left</b><input type="range" id="ml" min="-80" max="80" value="0" step="5"><span class="val" id="mlv">0%</span></div>
+    <div class="wheel"><b>Right</b><input type="range" id="mr" min="-80" max="80" value="0" step="5"><span class="val" id="mrv">0%</span></div>
+    <label style="font-size:.9rem"><input type="checkbox" id="mlink"> Link wheels (same speed &amp; direction)</label>
+    <p style="margin:.5rem 0">
+      <button id="mfwd">Both fwd</button>
+      <button id="mrev">Both rev</button>
+      <button id="mspinl">Spin left</button>
+      <button id="mspinr">Spin right</button>
+      <button id="mzero">Zero</button>
+    </p>
+    <button id="mgo">Start manual drive</button>
+    <small>Slider: negative = backward, positive = forward.</small>
+  </section>
+
+  <section class="card" id="c-enc">
+    <h2>Wheel encoders <small>(20 slots per turn, no direction)</small></h2>
+    <table class="enc">
+      <tr><th>Wheel</th><th>Edges</th><th>Edges/s</th><th>rpm</th><th>Pin</th></tr>
+      <tr><td>Left (D2)</td><td id="encl0">-</td><td id="encl1">-</td><td id="encl2">-</td><td id="encl3">-</td></tr>
+      <tr><td>Right (D3)</td><td id="encr0">-</td><td id="encr1">-</td><td id="encr2">-</td><td id="encr3">-</td></tr>
+    </table>
+    <div class="warnbox">D3 is not 5 V tolerant: run the right speed module from 3.3 V before setting the D3 jumper.</div>
+    <button id="encreset">Reset counts</button>
+  </section>
+
+  <section class="card" id="c-log">
+    <h2>Log <small>(firmware, app and this page)</small></h2>
+    <div class="logbar">
+      <label><input type="checkbox" id="fMCU" checked> MCU</label>
+      <label><input type="checkbox" id="fAPP" checked> App</label>
+      <label><input type="checkbox" id="fWEB" checked> Page</label>
+      <label><input type="checkbox" id="fSENS"> [SENS]</label>
+      <label><input type="checkbox" id="fFollow" checked> Auto-scroll</label>
+      <button id="logclear">Clear</button>
+      <span id="logcount"></span>
+    </div>
+    <div id="log"></div>
+  </section>
+</main>
 
 <script>
 const $ = id => document.getElementById(id);
-const logEl = $("log");
-function log(m){ const t=new Date().toLocaleTimeString(); logEl.textContent += `${t} ${m}\n`; logEl.scrollTop = logEl.scrollHeight; }
 
+// ---- log panel ----
+const LOG_MAX = 2000;                 // lines kept in the page
+const logEl = $("log");
+let logLines = [];                    // {t, src, level, msg}
+let logSince = 0;
+const pad2 = n => String(n).padStart(2, "0");
+const fmtTime = t => { const d = new Date(t * 1000); return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`; };
+const visible = l => $("f" + l.src).checked && ($("fSENS").checked || !l.msg.startsWith("[SENS]"));
+function lineClass(l) {
+  if (l.level === "ERROR" || /failed|error/i.test(l.msg)) return "err";
+  if (l.level === "WARNING" || /\[WDG\]|LOW|timeout|lost|STOP|dropped/.test(l.msg)) return "warn";
+  return "";
+}
+function lineEl(l) {
+  const e = document.createElement("span");
+  e.className = "ln " + l.src;
+  const t = document.createElement("span"); t.className = "t"; t.textContent = fmtTime(l.t) + " ";
+  const s = document.createElement("span"); s.className = "src"; s.textContent = l.src;
+  const m = document.createElement("span"); m.className = lineClass(l); m.textContent = " " + l.msg;
+  e.append(t, s, m, "\n");
+  return e;
+}
+function updCount() { $("logcount").textContent = `${logLines.filter(visible).length} / ${logLines.length} lines`; }
+function renderLog() {
+  logEl.replaceChildren(...logLines.filter(visible).map(lineEl));
+  if ($("fFollow").checked) logEl.scrollTop = logEl.scrollHeight;
+  updCount();
+}
+function addLines(lines) {
+  if (!lines.length) return;
+  logLines.push(...lines);
+  if (logLines.length > LOG_MAX) { logLines = logLines.slice(-LOG_MAX); renderLog(); return; }
+  const frag = document.createDocumentFragment();
+  for (const l of lines) if (visible(l)) frag.append(lineEl(l));
+  logEl.append(frag);
+  if ($("fFollow").checked) logEl.scrollTop = logEl.scrollHeight;
+  updCount();
+}
+function log(m) { addLines([{ t: Date.now() / 1000, src: "WEB", level: "INFO", msg: m }]); }
+for (const id of ["fMCU", "fAPP", "fWEB", "fSENS"]) $(id).onchange = renderLog;
+$("fFollow").onchange = () => { if ($("fFollow").checked) logEl.scrollTop = logEl.scrollHeight; };
+$("logclear").onclick = () => { logLines = []; renderLog(); };
+
+async function pollLogs() {
+  try {
+    const r = await fetch(`/logs?since=${logSince}`, { cache: "no-store" });
+    const d = await r.json();
+    if (d.last < logSince) logSince = 0;          // app restarted: ids start again
+    if (d.lines && d.lines.length) { logSince = d.lines[d.lines.length - 1].id; addLines(d.lines); }
+  } catch (e) { /* connection state is shown by the state poll */ }
+}
+setInterval(pollLogs, 1000);
+pollLogs();
+
+// ---- connection / requests ----
 let connected = null;
 function setConn(ok, msg) {
   $("conn").textContent = ok ? "(connected)" : "(" + msg + ")";
@@ -97,9 +228,7 @@ function draw(s) {
   ctx.clearRect(0, 0, W, H);
   const n = 5, gap = W / n;
   const cx = i => gap * (i + 0.5);
-  // line "road" under the sensors: darkness-weighted
   ctx.fillStyle = "#222"; ctx.fillRect(0, 70, W, 70);
-  // estimated line position (-2..2 -> x)
   if (s.found) {
     const lx = W / 2 + s.position * gap;
     ctx.fillStyle = "#555"; ctx.fillRect(lx - 14, 70, 28, 70);
@@ -108,7 +237,6 @@ function draw(s) {
   }
   for (let i = 0; i < n; i++) {
     const st = s.strength[i] / 100;
-    // circle: green = dark (line), dark grey = bright floor
     const g = Math.round(60 + st * 195);
     ctx.fillStyle = `rgb(${Math.round(40 * (1 - st))},${g},${Math.round(80 * st + 40)})`;
     ctx.beginPath(); ctx.arc(cx(i), 105, 26, 0, Math.PI * 2); ctx.fill();
@@ -116,11 +244,9 @@ function draw(s) {
     ctx.fillStyle = "#fff"; ctx.font = "13px sans-serif"; ctx.textAlign = "center";
     ctx.fillText("IR" + (i + 1), cx(i), 40);
     ctx.fillText(s.sensors[i], cx(i), 108);
-    // strength bar below
     ctx.fillStyle = "#333"; ctx.fillRect(cx(i) - 25, 160, 50, 10);
     ctx.fillStyle = "#3a9"; ctx.fillRect(cx(i) - 25, 160, 50 * st, 10);
   }
-  // position scale
   ctx.strokeStyle = "#666"; ctx.lineWidth = 1;
   ctx.beginPath(); ctx.moveTo(gap * 0.5, 195); ctx.lineTo(gap * 4.5, 195); ctx.stroke();
   ctx.beginPath(); ctx.moveTo(W / 2, 188); ctx.lineTo(W / 2, 202); ctx.stroke();
@@ -134,18 +260,31 @@ function draw(s) {
 let lastKey = null;
 function onState(s) {
   draw(s);
-  if (manualOn && s.mode !== "manual" && s.mode !== "idle") setManualOn(false);
+  // Robot left manual mode (STOP from any page, command timeout, other mode): end this page's
+  // manual loop instead of restarting manual mode with the next command. Grace period covers the
+  // first command after Start.
+  if (manualOn && s.mode !== "manual" && Date.now() - manualStartedAt > 1500) {
+    setManualOn(false); log(`manual drive ended: robot is ${s.mode}`);
+  }
   $("mode").textContent = s.mode; $("mode").className = "badge " + s.mode;
   $("linestate").textContent = s.found ? "line detected" : "no line";
   $("posval").textContent = s.found ? "position " + s.position.toFixed(2) + " (-2 L ... +2 R)" : "-";
   $("rawvals").textContent = "raw: " + s.sensors.join(" ");
-  $("motors").textContent = `motors L ${Math.round(s.motor_l/2.55)}% R ${Math.round(s.motor_r/2.55)}%`;
-  $("bat").textContent = `${s.battery_v.toFixed(2)} V (raw ${s.battery_raw})`;
+  $("motors").textContent = `L ${Math.round(s.motor_l/2.55)}% R ${Math.round(s.motor_r/2.55)}%`;
+  $("bat").textContent = `${s.battery_v.toFixed(2)} V`;
   $("batwarn").textContent = s.battery_v < 7.0 ? "LOW (<7.0 V)" : "";
   $("tstate").textContent = s.test;
   $("tstep").textContent = s.mode === "test" ? `${s.step}/${s.total} ${s.step_name}${s.pause ? " (pause)" : ""}` : "-";
   $("cap").textContent = Math.round(s.pwm_cap/255*100) + "%";
   $("prog").style.width = s.mode === "test" ? (s.step/s.total*100)+"%" : (s.test==="done"?"100%":"0%");
+  if (s.enc_count) {
+    for (const [i, k] of [[0, "encl"], [1, "encr"]]) {
+      $(k + "0").textContent = s.enc_count[i];
+      $(k + "1").textContent = s.enc_rate[i];
+      $(k + "2").textContent = (s.enc_rate[i] * 60 / 20).toFixed(0);
+      $(k + "3").textContent = s.enc_level[i];
+    }
+  }
   const key = s.mode + "/" + s.test + "/" + s.step_name;
   if (key !== lastKey) { log(`mode ${s.mode}, test ${s.test}${s.mode==="test" ? ", step "+s.step+" "+s.step_name : ""}`); lastKey = key; }
 }
@@ -159,6 +298,7 @@ async function poll() {
 }
 setInterval(poll, 150);
 
+// ---- control ----
 $("speed").oninput = () => { $("speedv").textContent = $("speed").value + "%"; };
 $("boost").onchange = () => {
   $("speed").max = $("boost").checked ? 100 : 80;
@@ -172,12 +312,18 @@ $("test").onclick = async () => {
   if ($("boost").checked && !confirm("Boost to 100% motor power. Continue?")) return;
   await pushSettings(); await req("/test/start"); log("motor test requested");
 };
+
 // ---- manual drive ----
-let manualOn = false, manualTimer = null;
+let manualOn = false, manualTimer = null, manualStartedAt = 0;
 const fmtWheel = v => v == 0 ? "stopped" : `${Math.abs(v)}% ${v > 0 ? "fwd" : "rev"}`;
 function updManualLabels() { $("mlv").textContent = fmtWheel(+$("ml").value); $("mrv").textContent = fmtWheel(+$("mr").value); }
-async function sendManual() {
-  await req(`/manual?left=${$("ml").value}&right=${$("mr").value}`, "GET");
+// start=true only for the first command after Start: keepalives cannot re-enter manual mode, so
+// a STOP (from any page) or a command timeout ends manual drive for good.
+async function sendManual(start = false) {
+  const r = await req(`/manual?left=${$("ml").value}&right=${$("mr").value}&start=${start ? 1 : 0}`, "GET");
+  if (manualOn && r && r.result === "stopped") {
+    setManualOn(false); log("manual drive ended: robot left manual mode (STOP or command timeout)");
+  }
 }
 function setManual(l, r) {
   $("ml").value = l; $("mr").value = r; updManualLabels();
@@ -187,8 +333,15 @@ function setManualOn(on) {
   manualOn = on;
   $("mgo").textContent = on ? "Stop manual drive" : "Start manual drive";
   clearInterval(manualTimer);
-  if (on) { sendManual(); manualTimer = setInterval(sendManual, 400); }
+  if (on) { manualStartedAt = Date.now(); sendManual(true); manualTimer = setInterval(() => sendManual(false), 400); }
 }
+// Browsers throttle timers in hidden tabs (1 s or slower), which would trip the MCU's 1 s command
+// timeout over and over. Stop manual drive when the tab is hidden.
+document.addEventListener("visibilitychange", async () => {
+  if (document.hidden && manualOn) {
+    setManualOn(false); log("manual drive stopped: page hidden"); await req("/stop");
+  }
+});
 $("ml").oninput = () => { if ($("mlink").checked) $("mr").value = $("ml").value; updManualLabels(); if (manualOn) sendManual(); };
 $("mr").oninput = () => { if ($("mlink").checked) $("ml").value = $("mr").value; updManualLabels(); if (manualOn) sendManual(); };
 $("boost").addEventListener("change", () => {
@@ -211,6 +364,7 @@ $("mgo").onclick = async () => {
 updManualLabels();
 
 $("cal").onclick = async () => { await req("/cal/reset"); log("calibration reset"); };
+$("encreset").onclick = async () => { await req("/enc/reset"); log("encoder counts reset"); };
 $("stop").onclick = async () => { setManualOn(false); setManual(0, 0); await req("/stop"); log("STOP"); };
 </script>
 </body>
