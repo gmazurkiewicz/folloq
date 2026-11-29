@@ -7,9 +7,21 @@ Open work, roughly in order. Done items move to the README (Functionality, Learn
 Code is in place (D2/D3 interrupts, `/state` fields, GUI table, `enc_l`/`enc_r` columns in recordings). Not yet tested with turning wheels.
 
 - Left (D2, 5 V tolerant): close the D2 Speed JMP position, reset counts, turn the wheel one full turn by hand. Expect about 20 edges. Check that `ENC_MIN_US` (1 ms) does not eat real edges at full speed.
-- Right (D3, **not** 5 V tolerant): first run the right speed module from 3.3 V (see `docs/UNO_Q_on_AlphaBot_compatibility.md`, Fix for D3), measure CNTR high level (at most about 3.3 V), then close the D3 jumper and repeat.
-- Check the UNO Q 3V3 output rating before moving both modules to 3.3 V.
-- Read the gate marking on the module (SN74LVC1G126 / 1G17 / 1G14) and note whether a slot gives high or low.
+- Right (D3, **not** 5 V tolerant): first run the right speed module from 3.3 V (see section 1a), measure CNTR high level (at most about 3.3 V), then close the D3 jumper and repeat.
+- Gate marking read: `C145` = SN74LVC1G14 (inverting Schmitt trigger). Confirm on the robot that a blocked slot gives DOUT low (switch LED on).
+
+## 1a. Move speed and obstacle modules to 3.3 V
+
+Assessment in `docs/UNO_Q_on_AlphaBot_compatibility.md`, "Running the sensor modules from 3.3 V". Tracking sensor (P1) stays on 5 V.
+
+1. Choose the 3.3 V source. Preferred: separate LDO from the 5 V rail (MCP1700-3302 or AP2112K-3.3, with its capacitors). Otherwise the UNO Q 3V3 pin (NRF24L01 header pin 2 or Arduino header pin 29), after step 3.
+2. Power off. Open the D2/D3 positions of Speed JMP and the obstacle jumpers (A4/A5, D7/D8).
+3. If using the UNO Q 3V3 pin: measure it with no extra load, then after each added module. It must stay at 3.2–3.4 V and the board must not get hot. Stop at the first module that pulls it down.
+4. Move one cable at a time: take the VCC wire of the module cable off header pin 1 (5 V) and put it on 3.3 V. Leave GND and the signal wire as they are. Never bridge header pin 1 to 3.3 V.
+5. Speed modules (H1, H2): power on, check the power LED, turn the wheel by hand, check the switch LED blinks. Measure DOUT high level: at most about 3.3 V. Then close the jumpers and run the encoder test in section 1.
+6. Obstacle modules (H4, H5): re-set the trimmer for the wanted range (it will be shorter than at 5 V). Measure AL/AR and DL/DR: at most about 3.3 V. Only then close the obstacle jumpers.
+7. Measure the total current from 3.3 V (expect about 90–110 mA for four modules) and note it in the compatibility doc.
+8. Update the README (Hardware wiring, Learnings) and the pinout doc with the final wiring.
 
 ## 2. Adaptive sensor calibration
 

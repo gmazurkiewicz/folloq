@@ -136,7 +136,7 @@ https://www.waveshare.com/wiki/AlphaBot
   - Pin 12 (battery, TA10) vs GND: 4.22 V, so VIN is about 8.44 V.
   - Safe margin: input is below VCC + 0.3 V.
   - Earlier assumed 4.6 V read the battery about 5% low.
-- **Encoder gate is on the speed module and runs from its VCC (5 V from H1/H2 pin 1).** Waveshare rates the module 3.3–5 V, so the right module can run from 3.3 V to make D3 safe. See `docs/UNO_Q_on_AlphaBot_compatibility.md`, Fix for D3.
+- **Encoder gate is on the speed module and runs from its VCC (5 V from H1/H2 pin 1).** Waveshare rates the module 3.3–5 V, so the right module can run from 3.3 V to make D3 safe. The gate is an SN74LVC1G14 (marking `C145`). See `docs/UNO_Q_on_AlphaBot_compatibility.md`, Fix for D3 and "Running the sensor modules from 3.3 V".
 - **`/settings?boost=false` arrives as a string.** `bool("false")` is `True`, so Boost could turn on with the box unticked. Parsed with `as_bool()` now.
 - **Serial Monitor needs `Monitor`**, not `Serial`.
   - Call `Monitor.begin()` before any `Monitor.print`.

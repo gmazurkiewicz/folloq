@@ -78,7 +78,8 @@ Sources: `AlphaBot_Schematic.pdf` p.2 (H1/H2, Speed JMP) and `Photo-Interrupter-
   - WYC-H206 slot photo-interrupter: IR LED through R1 100 Ω; phototransistor collector pulled up to VCC by R2 10 kΩ.
   - Collector goes to input A (pin 2) of U1, drawn as SN74LVC1G126DBV with VCC on pin 5. Output Y (pin 4) goes straight to DOUT, with no series resistor.
   - Two indicator LEDs through 1 kΩ: power (VCC to GND) and switch (VCC to DOUT, lit when DOUT is low).
-- Pin 1 of U1 is drawn as "NC", but on an SN74LVC1G126 pin 1 is OE. The wiki calls the stage an "inverting Schmitt trigger". The fitted part may be another 1G gate (1G17, 1G14). Read the marking on the chip; it decides whether a slot gives high or low.
+- Pin 1 of U1 is drawn as "NC", but on an SN74LVC1G126 pin 1 is OE. The wiki calls the stage an "inverting Schmitt trigger".
+- **Fitted part, read from the board: marking `C145`.** That is TI's DBV (SOT-23-5) marking for **SN74LVC1G14**, a single inverting Schmitt trigger (marking `C14x`, the last character is the assembly site; C14F, C14R, C145 and others are listed). Supply range 1.65–5.5 V, so 3.3 V is fine. Inverting: an open slot (phototransistor on, collector low) gives DOUT high; a blocked slot gives DOUT low and lights the switch LED. Not yet confirmed on the running robot.
 - Mainboard: H1 = 5V / GND / CNTL, H2 = 5V / GND / CNTR (pin 1 is 5 V). Speed JMP (3×2) routes CNTL to D2 or P_CE1 and CNTR to D3 or P_CE0.
 - Waveshare rates the module for 3.3–5 V and wires it to 3.3 V in its Pico and STM32 examples.
 
@@ -86,12 +87,28 @@ Sources: `AlphaBot_Schematic.pdf` p.2 (H1/H2, Speed JMP) and `Photo-Interrupter-
 
 Options, in order of preference:
 
-1. **Run the right speed module from 3.3 V (no soldering).** Move the module cable's VCC wire from H2 pin 1 (5 V) to a 3.3 V point, for example pin 2 of the NRF24L01 header, which is the UNO Q 3V3 pin. DOUT then swings 0–3.3 V, safe for D3. Current: IR LED (3.3 − 1.2) V / 100 Ω ≈ 21 mA, plus about 2 mA for the indicator LEDs, so about 23 mA per module. The UNO Q 3V3 output rating is not in the files used here; check it before moving both modules. The left module can stay on 5 V (D2 is 5 V tolerant). With less IR LED current the phototransistor still only needs about 0.33 mA to pull the 10 kΩ low, so detection should work; the switch LED should blink when the wheel is turned by hand.
+1. **Run the right speed module from 3.3 V (no soldering).** Move the module cable's VCC wire from H2 pin 1 (5 V) to a 3.3 V point, for example pin 2 of the NRF24L01 header, which is the UNO Q 3V3 pin. DOUT then swings 0–3.3 V, safe for D3. Current: IR LED (3.3 − 1.2) V / 100 Ω ≈ 21 mA, plus about 2 mA for the indicator LEDs, so about 23 mA per module. The UNO Q 3V3 output rating is not published in the sources found; see "Running the sensor modules from 3.3 V" below before moving more than one module. The left module can stay on 5 V (D2 is 5 V tolerant). With less IR LED current the phototransistor still only needs about 0.33 mA to pull the 10 kΩ low, so detection should work; the switch LED should blink when the wheel is turned by hand.
 2. **Power only the gate from 3.3 V.** Electrically fine: LVC inputs accept up to 5.5 V at any VCC, so the 5 V pulled-up input is safe. But it needs a cut trace and a wire on pin 5 of a SOT-23-5 on the module, for the same result as option 1.
 3. **Divider on CNTR**, for example 4.7 kΩ in series and 10 kΩ to GND: about 3.1–3.4 V at 4.6–5 V in. Pulses are slow (20 per revolution), so a divider is fine.
 4. **Rewire CNTR** to a free 5 V-tolerant digital pin (D7 or D8, if the digital obstacle sensors are not used).
 
 Until one of these is done, leave the D3 position of Speed JMP open. After the change, measure CNTR high level (expect at most about 3.3 V) before closing the jumper.
+
+### Running the sensor modules from 3.3 V (assessment, 2026-11-29)
+
+Plan: move both speed modules (H1/H2) and both reflective obstacle modules (H4/H5) from 5 V to 3.3 V. Only the VCC wire in each module cable moves. Header pin 1 on the mainboard is the 5 V rail and must never be tied to 3.3 V. GND stays common.
+
+| Module | Parts | Works at 3.3 V? | Effect | Current at 3.3 V |
+|---|---|---|---|---|
+| Speed (H1/H2) | WYC-H206, SN74LVC1G14 (`C145`), R1 100 Ω, R2 10 kΩ | **Yes.** Waveshare rates the module 3.3–5 V. | DOUT swings 0–3.3 V, so D3 is safe. IR LED about 21 mA, still far above what is needed to pull R2 low. | about 23 mA each |
+| Obstacle (H4/H5) | ST188 reflective sensor, LM393 comparator, trimmer | **Yes.** LM393 works from 2 V. | Lower IR LED current, so shorter detection range: re-set the trimmer. AL/AR then stay below 3.3 V, so A4/A5 become safe as analog inputs. DL/DR swing 0–3.3 V. | about 20–30 mA each (estimate, module schematic not checked) |
+| Tracking (P1) | 5 reflective sensors to TLC1543 | **Don't move.** | Outputs go to the 5 V TLC1543, not to the MCU, so there is no level problem. At 3.3 V the signal tops out at 3.3 V against a 4.87 V reference and the IR LEDs get less current, so line contrast drops for no gain. | n/a |
+
+Total for the four modules: about 90–110 mA from 3.3 V.
+
+- The UNO Q 3V3 pin current rating is not published in the sources found (the UNO R3 pinout gives 50 mA for its 3V3 pin). The same rail feeds the STM32.
+- Preferred: a small separate 3.3 V LDO fed from the AlphaBot 5 V rail (for example AMS1117-3.3 or MCP1700-3302, with the input and output capacitors from its datasheet). At 4.6–4.9 V in, an AMS1117 (dropout about 1.1 V) is marginal; an LDO with low dropout such as MCP1700 (about 0.2 V, 250 mA) or AP2112K (600 mA) is a better fit.
+- Alternative: use the UNO Q 3V3 pin, but first measure it under load (all four modules connected, wheels turning): it should stay at 3.2–3.4 V and the regulator should not get hot.
 
 ## 4. Power analysis
 
