@@ -128,6 +128,19 @@ https://www.waveshare.com/wiki/AlphaBot
 | Battery | TLC1543 ch 10, 2:1 divider |
 | Encoders left / right (CNTL / CNTR) | D2 / D3 (D3 needs the module on 3.3 V) |
 
+## Desktop tools (uv)
+
+`pyproject.toml` in the repo root describes a Python environment for the desktop tools (CadQuery, matplotlib). It is not used on the board. Install [uv](https://docs.astral.sh/uv/), then:
+
+```sh
+uv sync                        # creates .venv with Python 3.12 and the packages from uv.lock
+uv run cad/chassis_plate.py    # any script, from anywhere in the repo
+uv run python                  # interactive Python with the same packages
+uv add <package>               # add a package (updates pyproject.toml and uv.lock)
+```
+
+`.venv` is about 1.7 GB; it is in `.gitignore` and excluded from the rsync deploy.
+
 ## Learnings
 
 - **Motor channels are swapped versus the pinout doc.** L298P channel A (ENA, IN1/IN2) drives the right wheel and channel B (ENB, IN3/IN4) the left. Forward is IN2 / IN3 high. Confirmed on the robot.

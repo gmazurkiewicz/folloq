@@ -2,17 +2,17 @@
 
 Parametric copy of the AlphaBot acrylic bottom plate, 3 mm thick, with the original mounting holes and with stops that keep the two gear motors in place (they used to be held by double-sided tape).
 
-![Top view](top_view.png)
-
 | File | What |
 |---|---|
-| `chassis_plate.py` | CadQuery script with all parameters. Run `uv run cad/chassis_plate.py` |
+| `chassis_plate.py` | CadQuery script with all parameters. Run `uv run cad/chassis_plate.py` (packages come from the uv project in the repo root, see the main README) |
 | `plate_outline.json` | Measured outline, right half (the left half is mirrored) |
 | `out/chassis_plate.step` | Editable solid for FreeCAD, Fusion 360, Onshape |
 | `out/chassis_plate.stl` | For the slicer |
 | `out/motor_fit_test.stl` | Small piece around the right motor, print this first |
 | `out/plate_2d.dxf` | Flat outline and holes only, without stops |
-| `top_view.png` | Top view of the current parameters |
+| `out/top_view.png` | Top view of the current parameters (plate, stops, caster boss and swing circle) |
+
+Everything in `out/` is generated and not kept in git, including the pictures; run the scripts to get them.
 
 Coordinates: origin at the plate centre, x to the right, y towards the wavy rear edge, stops on the +z face.
 
@@ -38,8 +38,6 @@ PETG or PLA, flat on the bed with the stops facing up, no supports. 3 walls and 
 
 # Front swivel caster (608 bearing)
 
-![Caster section and 3D view](caster_view.png)
-
 `caster.py` (run `uv run cad/caster.py`) builds a swivel caster for 18 mm ground clearance (`CLEARANCE_H`). `chassis_plate.py` adds the matching boss to the plate at `CASTER_XY` (default x = 0, y = −45 mm, turn off with `CASTER_ON`).
 
 | File | What | Material |
@@ -51,6 +49,7 @@ PETG or PLA, flat on the bed with the stops facing up, no supports. 3 walls and 
 | `out/caster_washer.stl` | Clamp washer for the inner race | PETG/PLA |
 | `out/caster_boss_test.stl` | Small plate piece with the bearing pocket, print first | same as the plate |
 | `out/caster_assembly.step` | All parts in place, with a dummy bearing | |
+| `out/caster_view.png` | Side section and 3D view of the assembly | |
 
 How it works:
 

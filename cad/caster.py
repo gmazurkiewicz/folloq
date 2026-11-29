@@ -1,7 +1,3 @@
-# /// script
-# requires-python = ">=3.10,<3.13"
-# dependencies = ["cadquery>=2.4"]
-# ///
 """Swivel caster for the front of the AlphaBot plate, built around a 608 bearing.
 
 Run:  uv run cad/caster.py
@@ -12,6 +8,7 @@ Out:  cad/out/caster_fork.stl      fork with stem (PETG/PLA, upright, no support
       cad/out/caster_washer.stl    clamp washer for the bearing inner race
       cad/out/caster_boss_test.stl small piece of plate with the bearing pocket, to test the fit
       cad/out/caster_assembly.step everything in place, with a dummy bearing
+      cad/out/caster_view.png      side section and 3D view of the assembly
 
 How it works
 - The 608 bearing (22 x 8 x 7) lies flat in a pocket in a boss on top of the
@@ -235,6 +232,71 @@ def place_plate_part(part):
     return part.translate((0, 0, CLEARANCE_H))
 
 
+def caster_view(path, parts):
+    """Side section at y = 0 and a 3D view from below-front. parts: [(workplane, colour)]."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    import numpy as np
+    from matplotlib.patches import Polygon
+    from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+
+    def outline(wire, n):
+        return [(wire.positionAt(i / n).x, wire.positionAt(i / n).z) for i in range(n)]
+
+    fig = plt.figure(figsize=(14, 6.5))
+    ax = fig.add_subplot(1, 2, 1)
+    slab = cq.Workplane("XY").box(200, 0.02, 200)
+    for part, col in parts:
+        sl = part.intersect(slab)
+        for face in sl.faces("<Y").vals() if sl.vals() else []:
+            ax.add_patch(Polygon(outline(face.outerWire(), 300), closed=True, fc=col, ec="k", lw=0.5))
+            for iw in face.innerWires():
+                ax.add_patch(Polygon(outline(iw, 200), closed=True, fc="white", ec="k", lw=0.5))
+    ax.axhline(0, color="k", lw=1)
+    ax.set_xlim(-22, 30)
+    ax.set_ylim(-2, 30)
+    ax.set_aspect("equal")
+    ax.set_title("Section at y = 0 (side view, robot drives towards -x)")
+    ax.set_xlabel("x [mm]")
+    ax.set_ylabel("z [mm] (floor = 0)")
+    ax.grid(alpha=0.3)
+
+    light = np.array([0.4, -0.5, -0.75])
+    light /= np.linalg.norm(light)
+    ax3 = fig.add_subplot(1, 2, 2, projection="3d")
+    for part, col in parts:
+        base = np.array(matplotlib.colors.to_rgba(col))
+        alpha = 0.35 if col == PLATE_COLOUR else 1.0
+        for solid in part.vals():
+            vs, tris = solid.tessellate(0.1, 0.3)
+            tri = [[(vs[i].x, vs[i].y, vs[i].z) for i in t] for t in tris]
+            if not tri:
+                continue
+            cols = []
+            for a, b, c in (map(np.array, t) for t in tri):
+                n = np.cross(b - a, c - a)
+                nn = np.linalg.norm(n)
+                k = 0.45 + 0.55 * abs(n @ light) / nn if nn > 1e-12 else 0.7
+                rgba = base.copy()
+                rgba[:3] *= k
+                rgba[3] = alpha
+                cols.append(rgba)
+            ax3.add_collection3d(Poly3DCollection(tri, facecolors=cols, edgecolors="none"))
+    ax3.set_xlim(-20, 28)
+    ax3.set_ylim(-24, 24)
+    ax3.set_zlim(0, 30)
+    ax3.set_box_aspect((48, 48, 30))
+    ax3.view_init(elev=-18, azim=-60)
+    ax3.set_title("3D (from below-front)")
+    fig.tight_layout()
+    fig.savefig(path, dpi=110)
+    plt.close(fig)
+
+
+PLATE_COLOUR = "#9cc3e6"
+
+
 def main():
     OUT.mkdir(exist_ok=True)
     stl = dict(tolerance=0.01, angularTolerance=0.1)
@@ -267,6 +329,10 @@ def main():
         .add(place_plate_part(boss_test(2 * (TRAIL + R) + 6)), name="plate_piece", color=cq.Color(0.6, 0.75, 0.9))
     )
     asm.save(str(OUT / "caster_assembly.step"))
+    caster_view(OUT / "caster_view.png", [
+        (f, "#e07b00"), (t, "#222222"), (r, "#888888"), (w, "#e07b00"),
+        (bearing_dummy(), "#c0c0c8"), (place_plate_part(boss_test(2 * (TRAIL + R) + 6)), PLATE_COLOUR),
+    ])
 
     print(f"wheel {TIRE_OD} mm, gap wheel top -> plate {SEAT_Z - TIRE_OD:.1f} mm")
     zc = FORK_BOTTOM + CHIN_X0 * math.tan(math.radians(CHIN_ANGLE))

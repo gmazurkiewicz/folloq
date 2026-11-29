@@ -1,6 +1,9 @@
 # ignore app cache folder
 .cache/
+
+# uv environment (desktop tools)
+.venv/
 runs/
 
-# generated CAD exports (rebuild with: uv run cad/chassis_plate.py)
+# generated CAD exports and pictures (rebuild with: uv run cad/chassis_plate.py, uv run cad/caster.py)
 cad/out/

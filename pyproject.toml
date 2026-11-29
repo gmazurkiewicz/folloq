@@ -1,0 +1,12 @@
+[project]
+name = "folloq-tools"
+version = "0.1.0"
+description = "Desktop tools for folloq (CAD scripts in cad/). Not used on the board."
+requires-python = ">=3.10,<3.13"
+dependencies = [
+    "cadquery>=2.4",
+    "matplotlib",
+]
+
+[tool.uv]
+package = false

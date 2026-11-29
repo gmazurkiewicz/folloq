@@ -45,8 +45,9 @@ Single source of truth is the git checkout on the PC (`~/workspace/folloq`). The
 Reason: App Lab refreshes the app from the board and overwrote local `main.py` and `sketch.ino` after adding a brick (see README, Learnings).
 
 ```sh
-# 1. copy the app to the board; the excludes keep the board's own .git, App Lab's .skills and the build cache
-rsync -av --delete --exclude .git --exclude .cache --exclude .skills --exclude __pycache__ --exclude runs ./ unoq:/home/arduino/ArduinoApps/folloq/
+# 1. copy the app to the board; the excludes keep the board's own .git, App Lab's .skills and the build cache,
+#    and leave out the desktop uv environment (.venv, about 1.7 GB) and the CAD exports
+rsync -av --delete --exclude .git --exclude .cache --exclude .skills --exclude __pycache__ --exclude runs --exclude .venv --exclude cad/out ./ unoq:/home/arduino/ArduinoApps/folloq/
 # 2. (re)start it
 ssh unoq 'arduino-app-cli app stop ~/ArduinoApps/folloq; arduino-app-cli app start ~/ArduinoApps/folloq'   # app ps shows status
 # 3. read logs (section 4)
