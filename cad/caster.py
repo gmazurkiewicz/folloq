@@ -8,6 +8,7 @@ Run:  uv run cad/caster.py
 Out:  cad/out/caster_fork.stl      fork with stem (PETG/PLA, upright, no supports)
       cad/out/caster_rim.stl       wheel rim (PETG/PLA)
       cad/out/caster_tire.stl      tyre (TPU, stretched over the rim)
+      cad/out/caster_wheel_pla.stl one-piece wheel without tyre (PLA/PETG), instead of rim + tyre
       cad/out/caster_washer.stl    clamp washer for the bearing inner race
       cad/out/caster_boss_test.stl small piece of plate with the bearing pocket, to test the fit
       cad/out/caster_assembly.step everything in place, with a dummy bearing
@@ -30,7 +31,7 @@ z = CLEARANCE_H (= SEAT_Z, the bearing face). The wheel trails towards +x, so
 when the robot drives forward the fork moves towards -x.
 
 Hardware: 1x 608 bearing, 1x M3x16 screw + M3 nut (swivel),
-          1x M3x16 screw + M3 nyloc nut (axle), optionally 2x M3 washers.
+          1x M3x20 screw + M3 nyloc nut (axle; fork 12.9 mm + nut 4 mm).
 """
 
 import math
@@ -74,6 +75,7 @@ FLANGE_H = 0.6        # flange height above the rim surface
 HUB_BOSS_D = 6.0      # small bosses on the hub sides, less friction against the arms
 HUB_BOSS_T = 0.25
 AXLE_HOLE_RIM = 3.4   # wheel turns on the M3 screw
+SOLID_EDGE_CHAMFER = 0.8  # tread edges of the one-piece wheel (easier swivel, prints flat)
 AXLE_HOLE_ARM = 3.2
 
 # ---------------------------------------------------------------- fork
@@ -177,6 +179,15 @@ def rim():
     return core.cut(cyl_y(AXLE_HOLE_RIM, 20, TRAIL, R))
 
 
+def wheel_solid():
+    """One-piece wheel without a tyre, same size as rim + tyre."""
+    w = cq.Workplane("XZ").circle(TIRE_OD / 2).extrude(WHEEL_W / 2, both=True)
+    w = w.edges().chamfer(SOLID_EDGE_CHAMFER)
+    w = w.union(cq.Workplane("XZ").circle(HUB_BOSS_D / 2).extrude(WHEEL_W / 2 + HUB_BOSS_T, both=True))
+    w = w.cut(cq.Workplane("XZ").circle(AXLE_HOLE_RIM / 2).extrude(20, both=True))
+    return w.translate((TRAIL, 0, R))
+
+
 def tire():
     w = WHEEL_W - 2 * FLANGE_T - 0.2
     return cyl_y(TIRE_OD, w, TRAIL, R).cut(cyl_y(RIM_D - TIRE_STRETCH, w + 2, TRAIL, R))
@@ -239,6 +250,10 @@ def main():
     cq.exporters.export(
         t.translate((-TRAIL, 0, -R)).rotate((0, 0, 0), (1, 0, 0), 90).translate((0, 0, tw / 2)),
         str(OUT / "caster_tire.stl"), **stl)
+    cq.exporters.export(
+        wheel_solid().translate((-TRAIL, 0, -R)).rotate((0, 0, 0), (1, 0, 0), 90)
+        .translate((0, 0, WHEEL_W / 2 + HUB_BOSS_T)),
+        str(OUT / "caster_wheel_pla.stl"), **stl)
     cq.exporters.export(w.translate((0, 0, -SEAT_Z - BRG_W)), str(OUT / "caster_washer.stl"), **stl)
     cq.exporters.export(boss_test(), str(OUT / "caster_boss_test.stl"), **stl)
 
