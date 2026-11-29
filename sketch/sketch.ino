@@ -44,14 +44,20 @@
 #define ENC_SLOTS          20      // slots per wheel revolution (rising edges per revolution)
 #define LOG_TO_MONITOR     0       // 1 = also print log lines to the App Lab Serial Monitor
 #define LOG_BUF_SIZE       2048    // ring buffer for log lines waiting for Python
+#define TELEM_BUF_SIZE     6144    // ring buffer for telemetry samples (~3 s at 50 Hz)
+#define TELEM_REPLY_MAX    800     // max get_samples reply length (replies up to 4 KB measured fine)
 #define LOG_LINE_MAX       96      // longer lines are truncated
-#define LOG_REPLY_MAX      100     // max get_logs reply length; each reply char costs ~0.1 ms of Bridge time
+#define LOG_REPLY_MAX      200     // max get_logs reply length; each reply char costs ~0.1 ms of Bridge time
 #define SAMPLE_MS          20
 
 // Line follower tuning. Line is DARK: sensor reading is LOW on the line.
 #define DEFAULT_SPEED_PCT  35      // base speed in % of 255
-#define KP                 0.30f   // steering gain per unit of position error (-2..2)
-#define KD                 0.60f   // derivative gain (per sample, SAMPLE_MS)
+// steer = kp*e + ki*integral(e dt) + kd*de/dt, e = line position (-2..2), steer = fraction of base speed.
+// Defaults; changed at runtime with set_tuning (Bridge) / /tuning (REST).
+#define DEFAULT_KP         0.30f
+#define DEFAULT_KI         0.0f    // per second
+#define DEFAULT_KD         0.012f  // seconds (= the old 0.60 per 20 ms sample)
+#define I_LIMIT            2.0f    // integral clamp, position x seconds (anti-windup)
 #define FOUND_THRESHOLD    0.35f   // min normalized strength on any sensor to count as "line seen"
 #define CAL_MIN_RANGE      150     // min (max-min) before a sensor's own calibration is trusted
 #define DEFAULT_LO         250     // fallback "on line" reading
@@ -85,6 +91,10 @@ static bool     lineFound = false;
 
 // ---------------- Follower state ----------------
 static float lastErr = 0;
+static float kp = DEFAULT_KP, ki = DEFAULT_KI, kd = DEFAULT_KD;
+static float integ = 0;                 // integral of the error, position x seconds
+static bool  dInit = false;             // false: next tick has no valid previous error (no D kick)
+static unsigned long lastTickMs = 0;
 static int   lastSide = 0;              // -1 line was left, +1 right, 0 unknown
 static unsigned long lostSinceMs = 0;
 static bool  lostStopped = false;
@@ -132,27 +142,65 @@ static void encUpdateRate() {
   }
 }
 
-// ---------------- Log (ring buffer drained over the Bridge) ----------------
+// ---------------- Line rings (log and telemetry, drained over the Bridge) ----------------
 // Written from loop() and from Bridge handlers (separate thread), read by the Bridge thread.
-static char logBuf[LOG_BUF_SIZE];
-static size_t logHead = 0, logTail = 0, logUsed = 0;   // bytes, lines end with '\n'
-static uint32_t logDropped = 0;
-static struct k_mutex logMutex;
+template <size_t N>
+struct LineRing {
+  char buf[N];
+  size_t head = 0, tail = 0, used = 0;   // bytes, lines end with '\n'
+  uint32_t dropped = 0;
+  struct k_mutex mtx;
 
-static void logPush(const char* line) {
-  size_t n = strlen(line);
-  k_mutex_lock(&logMutex, K_FOREVER);
-  if (logUsed + n + 1 > LOG_BUF_SIZE) {
-    logDropped++;                        // Python not draining: drop the newest line
-  } else {
-    for (size_t i = 0; i < n; i++) { logBuf[logHead] = line[i]; logHead = (logHead + 1) % LOG_BUF_SIZE; }
-    logBuf[logHead] = '\n'; logHead = (logHead + 1) % LOG_BUF_SIZE;
-    logUsed += n + 1;
+  void init() { k_mutex_init(&mtx); }
+
+  void push(const char* line) {
+    size_t n = strlen(line);
+    k_mutex_lock(&mtx, K_FOREVER);
+    if (used + n + 1 > N) {
+      dropped++;                         // reader not draining: drop the newest line
+    } else {
+      for (size_t i = 0; i < n; i++) { buf[head] = line[i]; head = (head + 1) % N; }
+      buf[head] = '\n'; head = (head + 1) % N;
+      used += n + 1;
+    }
+    k_mutex_unlock(&mtx);
   }
-  k_mutex_unlock(&logMutex);
-}
 
-// printf-style log line. Do not call before setup() has initialized logMutex.
+  void clear() {
+    k_mutex_lock(&mtx, K_FOREVER);
+    head = tail = used = 0;
+    dropped = 0;
+    k_mutex_unlock(&mtx);
+  }
+
+  // Appends whole lines to out while out stays within maxLen. Returns the number of lines dropped
+  // since the last report; reported only once the ring is empty, 0 otherwise.
+  uint32_t drain(String& out, size_t maxLen) {
+    uint32_t d = 0;
+    k_mutex_lock(&mtx, K_FOREVER);
+    while (used > 0) {
+      size_t len = 0, i = tail;
+      while (buf[i] != '\n') { len++; i = (i + 1) % N; }
+      bool fits = out.length() + len + 1 <= maxLen;
+      if (!fits && out.length() > 0) break;
+      for (size_t k = 0; k < len; k++) {
+        if (fits) out += buf[tail];
+        tail = (tail + 1) % N;
+      }
+      if (fits) out += '\n'; else dropped++;   // a line longer than maxLen can never be sent
+      tail = (tail + 1) % N;
+      used -= len + 1;
+    }
+    if (used == 0 && dropped > 0) { d = dropped; dropped = 0; }
+    k_mutex_unlock(&mtx);
+    return d;
+  }
+};
+
+static LineRing<LOG_BUF_SIZE> logRing;
+static LineRing<TELEM_BUF_SIZE> telemRing;
+
+// printf-style log line. Do not call before setup() has called logRing.init().
 static void mcuLog(const char* fmt, ...) {
   char line[LOG_LINE_MAX + 1];
   va_list ap;
@@ -163,29 +211,59 @@ static void mcuLog(const char* fmt, ...) {
 #if LOG_TO_MONITOR
   Monitor.println(line);
 #endif
-  logPush(line);
+  logRing.push(line);
 }
 
-// Bridge: returns whole buffered lines, '\n'-separated, at most LOG_REPLY_MAX chars. Empty = nothing.
+// Bridge: returns whole buffered log lines, '\n'-separated, at most LOG_REPLY_MAX chars. Empty = nothing.
 static String getLogs() {
   String out;
   out.reserve(LOG_REPLY_MAX + 1);
-  k_mutex_lock(&logMutex, K_FOREVER);
-  while (logUsed > 0) {
-    size_t len = 0, i = logTail;
-    while (logBuf[i] != '\n') { len++; i = (i + 1) % LOG_BUF_SIZE; }
-    if (out.length() + len + 1 > LOG_REPLY_MAX) break;
-    for (size_t k = 0; k < len; k++) { out += logBuf[logTail]; logTail = (logTail + 1) % LOG_BUF_SIZE; }
-    out += '\n';
-    logTail = (logTail + 1) % LOG_BUF_SIZE;
-    logUsed -= len + 1;
-  }
-  if (logUsed == 0 && logDropped > 0 && out.length() + 30 <= LOG_REPLY_MAX) {
-    out += "[LOG] dropped "; out += (int)logDropped; out += " lines\n";
-    logDropped = 0;
-  }
-  k_mutex_unlock(&logMutex);
+  uint32_t d = logRing.drain(out, LOG_REPLY_MAX - 30);   // leave room for the dropped notice
+  if (d) { out += "[LOG] dropped "; out += (int)d; out += " lines\n"; }
   return out;
+}
+
+// ---------------- Telemetry (one line per control tick while enabled) ----------------
+// Line: t_ms,mode,pos_milli,found,cmdL,cmdR,dEncL,dEncR,n1n2n3n4n5 (strengths 0-99, two digits each).
+// t_ms counts from telemetry(true); encoder fields are edges since the previous sample.
+static volatile bool telemOn = false;
+static unsigned long telemStartMs = 0;
+static uint32_t telemEnc[2] = {0, 0};
+
+static void telemSample() {
+  uint32_t eL = encCount[0], eR = encCount[1];
+  int n[NUM_SENSORS];
+  for (int i = 0; i < NUM_SENSORS; i++) {
+    int v = (int)(strength[i] * 100);
+    n[i] = v < 0 ? 0 : (v > 99 ? 99 : v);
+  }
+  char line[72];
+  snprintf(line, sizeof(line), "%lu,%d,%d,%d,%d,%d,%lu,%lu,%02d%02d%02d%02d%02d",
+           (unsigned long)(millis() - telemStartMs), (int)mode, (int)(linePos * 1000), lineFound ? 1 : 0,
+           cmdL, cmdR, (unsigned long)(eL - telemEnc[0]), (unsigned long)(eR - telemEnc[1]),
+           n[0], n[1], n[2], n[3], n[4]);
+  telemEnc[0] = eL; telemEnc[1] = eR;
+  telemRing.push(line);
+}
+
+// Bridge: whole sample lines, at most TELEM_REPLY_MAX chars; "#drop N" line if samples were lost.
+static String getSamples() {
+  String out;
+  out.reserve(TELEM_REPLY_MAX + 1);
+  uint32_t d = telemRing.drain(out, TELEM_REPLY_MAX - 16);
+  if (d) { out += "#drop "; out += (int)d; out += '\n'; }
+  return out;
+}
+
+static String telemetry(bool on) {
+  if (on) {
+    telemRing.clear();
+    telemStartMs = millis();
+    telemEnc[0] = encCount[0]; telemEnc[1] = encCount[1];
+  }
+  telemOn = on;
+  mcuLog("[TELEM] %s", on ? "on" : "off");
+  return "ok";
 }
 
 // ---------------- Motors ----------------
@@ -275,6 +353,7 @@ static void followTick() {
     // Line lost: spin toward the side where it was last seen, then give up
     unsigned long now = millis();
     if (lostSinceMs == 0) { lostSinceMs = now; mcuLog("[FOLLOW] line lost"); }
+    integ = 0; dInit = false;
     if (lastSide == 0 || lostStopped || now - lostSinceMs > LOST_SEARCH_MS) {
       if (!lostStopped && lastSide != 0) mcuLog("[FOLLOW] search timeout, stopped");
       lostStopped = true;
@@ -290,11 +369,16 @@ static void followTick() {
   lostStopped = false;
 
   float err = linePos;                       // + = line on the right
-  float d = err - lastErr;
-  lastErr = err;
+  unsigned long nowMs = millis();
+  float dt = dInit ? (nowMs - lastTickMs) / 1000.0f : SAMPLE_MS / 1000.0f;
+  if (dt < 0.005f) dt = 0.005f; if (dt > 0.1f) dt = 0.1f;
+  float d = dInit ? (err - lastErr) / dt : 0;  // per second; 0 on the first tick (no kick)
+  lastErr = err; lastTickMs = nowMs; dInit = true;
+  integ += err * dt;
+  if (integ > I_LIMIT) integ = I_LIMIT; if (integ < -I_LIMIT) integ = -I_LIMIT;
   if (err > 0.3f) lastSide = 1; else if (err < -0.3f) lastSide = -1;
 
-  float steer = KP * err + KD * d;           // fraction of base speed
+  float steer = kp * err + ki * integ + kd * d;   // fraction of base speed
   float base = speedPct * 255.0f / 100.0f;
   int l = (int)(base * (1.0f + steer));
   int r = (int)(base * (1.0f - steer));
@@ -418,7 +502,7 @@ static String followStart(int speed, bool boost) {
   if (speed < 10) speed = 10;
   if (speed > (boost ? 100 : 80)) speed = boost ? 100 : 80;
   speedPct = speed;
-  lastErr = 0; lostSinceMs = 0; lostStopped = false;
+  lastErr = 0; integ = 0; dInit = false; lostSinceMs = 0; lostStopped = false;
   motorsStop();
   mode = M_FOLLOW;
   mcuLog("[FOLLOW] start, speed=%d%% cap=%d", speedPct, pwmCap);
@@ -459,6 +543,33 @@ static String stopAll() {
 
 static String calibrationReset() { calReset(); return "ok"; }
 
+// Tuning over the Bridge: gains as integers x 1e-4 (kp 0.30 -> 3000, kd 0.012 s -> 120), speed in %.
+// Applies immediately, also while following. Reply: "kp_e4,ki_e4,kd_e4,speed" as applied.
+static float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+static String tuningString() {
+  String s;
+  s += (int)(kp * 1e4f + 0.5f); s += ",";
+  s += (int)(ki * 1e4f + 0.5f); s += ",";
+  s += (int)(kd * 1e4f + 0.5f); s += ",";
+  s += speedPct;
+  return s;
+}
+
+static String setTuning(int kpE4, int kiE4, int kdE4, int speed) {
+  kp = clampf(kpE4 / 1e4f, 0, 5);
+  ki = clampf(kiE4 / 1e4f, 0, 5);
+  kd = clampf(kdE4 / 1e4f, 0, 1);
+  int maxSp = boostEnabled ? 100 : 80;
+  speedPct = speed < 10 ? 10 : (speed > maxSp ? maxSp : speed);
+  integ = 0;
+  mcuLog("[TUNE] kp=%d ki=%d kd=%d (x1e-4) speed=%d%%",
+         (int)(kp * 1e4f + 0.5f), (int)(ki * 1e4f + 0.5f), (int)(kd * 1e4f + 0.5f), speedPct);
+  return tuningString();
+}
+
+static String getTuning() { return tuningString(); }
+
 static String encoderReset() {
   encCount[0] = encCount[1] = 0;
   encPrev[0] = encPrev[1] = 0;
@@ -495,7 +606,8 @@ void setup() {
   attachInterrupt(digitalPinToInterrupt(PIN_ENC_L), isrEncL, RISING);
   attachInterrupt(digitalPinToInterrupt(PIN_ENC_R), isrEncR, RISING);
 
-  k_mutex_init(&logMutex);           // before the first mcuLog()
+  logRing.init();                    // before the first mcuLog()
+  telemRing.init();
 #if LOG_TO_MONITOR
   Monitor.begin(115200);             // before any Monitor.print, printing earlier hung the MCU
 #endif
@@ -509,6 +621,10 @@ void setup() {
   Bridge.provide("cal_reset", calibrationReset);
   Bridge.provide("enc_reset", encoderReset);
   Bridge.provide("get_logs", getLogs);
+  Bridge.provide("get_samples", getSamples);
+  Bridge.provide("telemetry", telemetry);
+  Bridge.provide("set_tuning", setTuning);
+  Bridge.provide("get_tuning", getTuning);
   Bridge.provide("bridge_probe", bridgeProbe);
   Bridge.provide("bridge_echo_len", bridgeEchoLen);
 
@@ -549,6 +665,7 @@ void loop() {
       else if (mode == M_TEST) testTick();
       else if (mode == M_MANUAL) manualTick();
     }
+    if (telemOn) telemSample();          // one sample per control tick, whatever the mode
   }
 
   if (now - lastEnc >= ENC_RATE_MS) {

@@ -46,7 +46,7 @@ Reason: App Lab refreshes the app from the board and overwrote local `main.py` a
 
 ```sh
 # 1. copy the app to the board; the excludes keep the board's own .git, App Lab's .skills and the build cache
-rsync -av --delete --exclude .git --exclude .cache --exclude .skills --exclude __pycache__ ./ unoq:/home/arduino/ArduinoApps/folloq/
+rsync -av --delete --exclude .git --exclude .cache --exclude .skills --exclude __pycache__ --exclude runs ./ unoq:/home/arduino/ArduinoApps/folloq/
 # 2. (re)start it
 ssh unoq 'arduino-app-cli app stop ~/ArduinoApps/folloq; arduino-app-cli app start ~/ArduinoApps/folloq'   # app ps shows status
 # 3. read logs (section 4)
@@ -78,13 +78,14 @@ Options, in order of preference:
 
 Also keep from the README: call `Monitor.begin()` before any `Monitor.print`, printing earlier hung the MCU.
 
-## 6. Next step idea: data-driven PD tuning
+## 6. Data-driven PID tuning
 
-Goal: tune `KP`, `KD`, speed and `FOUND_THRESHOLD` from recorded runs instead of guessing.
+Goal: tune the gains and speed from recorded runs instead of guessing.
 
-1. Make the tuning constants runtime parameters: a Bridge call such as `set_tuning(kp_milli, kd_milli, found_milli)` and a REST endpoint `/tuning?kp=...&kd=...`. No rebuild and reflash per change.
-2. Record each run in Python to a CSV on the board: time, mode, position, error, strengths, `cmdL`, `cmdR`, battery. The current 50 ms `get_state` poll is enough for a first version.
-3. The agent pulls the CSV over SSH, looks at oscillation, overshoot and line-lost events, and proposes the next parameter set.
+1. **Done (verified 2026-11-28):** runtime gains over `set_tuning` / `/tuning`, no reflash.
+2. **Done (verified 2026-11-28):** 50 Hz telemetry to a CSV per run in `runs/` (see README, Run recording). `--exclude runs` in the rsync command keeps `--delete` from removing them.
+3. Pull runs with `scp unoq:ArduinoApps/folloq/runs/*.csv /tmp/...`, look at oscillation, overshoot and line-lost events, propose the next gains.
+4. Automatic tuning (Twiddle trial runner): see `TODO.md`.
 
 ## 7. Things to watch
 
