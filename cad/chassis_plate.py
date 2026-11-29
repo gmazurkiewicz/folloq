@@ -22,6 +22,8 @@ from pathlib import Path
 
 import cadquery as cq
 
+import caster
+
 HERE = Path(__file__).resolve().parent
 OUT = HERE / "out"
 
@@ -67,6 +69,13 @@ GEARBOX_OUTER_X = NOTCH_EDGE_X - WALL_T - CLEARANCE
 # Inner wall (towards the robot centre): only the rear part, measured from the
 # rear end. The front part stays open for the motor.
 INNER_WALL_LEN = GEARBOX_LEN / 2
+
+# ---------------------------------------------------------------- front caster
+# Boss with the 608 bearing pocket for the swivel caster (see caster.py).
+# The fork swings in a circle of about 23 mm radius around this point, under the
+# plate; keep it clear of the line sensor board at the front.
+CASTER_ON = True
+CASTER_XY = (0.0, -45.0)
 
 
 def plate_outline():
@@ -122,7 +131,10 @@ def motor_stops_right():
 
 def build():
     walls = motor_stops_right()
-    return plate_2d_solid().union(walls).union(walls.mirror("YZ"))
+    model = plate_2d_solid().union(walls).union(walls.mirror("YZ"))
+    if CASTER_ON:
+        model = model.union(caster.boss_add(*CASTER_XY)).cut(caster.boss_cut(*CASTER_XY))
+    return model
 
 
 def fit_test(model):

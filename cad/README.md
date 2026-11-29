@@ -35,3 +35,32 @@ Coordinates: origin at the plate centre, x to the right, y towards the wavy rear
 ## Printing
 
 PETG or PLA, flat on the bed with the stops facing up, no supports. 3 walls and 30 % infill are enough for a 3 mm plate.
+
+# Front swivel caster (608 bearing)
+
+![Caster section and 3D view](caster_view.png)
+
+`caster.py` (run `uv run cad/caster.py`) builds a swivel caster for 18 mm ground clearance (`CLEARANCE_H`). `chassis_plate.py` adds the matching boss to the plate at `CASTER_XY` (default x = 0, y = −45 mm, turn off with `CASTER_ON`).
+
+| File | What | Material |
+|---|---|---|
+| `out/caster_fork.stl` | Fork with stem | PETG/PLA, upright as exported, no supports, use a brim (small footprint) |
+| `out/caster_rim.stl` | Wheel rim, 12 mm | PETG/PLA, flat |
+| `out/caster_tire.stl` | Tyre, 16 × 2 mm, stretched over the rim | TPU |
+| `out/caster_washer.stl` | Clamp washer for the inner race | PETG/PLA |
+| `out/caster_boss_test.stl` | Small plate piece with the bearing pocket, print first | same as the plate |
+| `out/caster_assembly.step` | All parts in place, with a dummy bearing | |
+
+How it works:
+
+- The 608 bearing lies flat in a pocket that is open from below, flush with the plate bottom. The boss is 28 mm wide and stands 6 mm above the plate top (plus the screw head). The pocket ceiling is a short circular overhang (4 mm) when the plate is printed flat. The robot weight pushes the outer race up against the pocket ceiling, so a snug push fit (`POCKET_EXTRA`, 0.15 mm) is enough.
+- The fork stem goes into the inner race. An M3 screw from the top, through the washer, clamps the inner race between the washer and a thin ring on the fork top. The nut sits in a hex pocket in the fork bottom. The fork top stays 0.5 mm below the plate. If the fork ever tilts, its top edge touches the plate before the tyre does.
+- The arms run beside the wheel, not above it. With a 16 mm wheel the gap above the tyre is 2 mm. Trail 14 mm, the parts swing in a 22 mm radius under the plate.
+- The front underside of the fork is a 45° ramp (`CHIN_ANGLE`) that starts at the wheel slot, 3.5 mm above the floor, and reaches 10 mm at the swivel axis. Obstacles up to 3.5 mm meet the tyre first; higher ones slide up the ramp instead of hitting a vertical face. The nut pocket opens in the ramp.
+- The wheel turns on an M3 screw with a nyloc nut.
+
+Hardware: 608 bearing, 2 × M3×16 screws, 1 × M3 nut, 1 × M3 nyloc nut.
+
+Assembly: press the bearing into the boss from below, put the fork stem into it from below, washer and M3×16 from the top, nut in the fork bottom. Tighten until the fork turns freely without play. Stretch the tyre over the rim, put the wheel between the arms with the second M3×16 and the nyloc nut, not too tight.
+
+Before printing: check that the swing circle (about 22 mm radius around `CASTER_XY`) is clear of the line sensor board and anything else under the front of the plate, and move `CASTER_XY` if needed. Not yet test-printed.
