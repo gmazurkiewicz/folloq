@@ -1,2 +1,5 @@
 # ignore app cache folder
 .cache/
+
+# generated CAD exports (rebuild with: uv run cad/chassis_plate.py)
+cad/out/
